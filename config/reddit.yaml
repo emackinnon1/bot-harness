@@ -1,0 +1,13 @@
+# Reddit (browser). Dry-run by default; log in manually once into the
+# persistent profile first (see README), then enable deliberately.
+enabled: false
+dry_run: true
+rate_limits:
+  actions_per_hour: 12
+  posts_per_day: 2
+  comments_per_day: 5
+allowed_targets: []  # e.g. ["r/technology"] to restrict subreddits
+blocked_terms: []
+posting_hours_start: 9
+posting_hours_end: 21
+max_actions_per_session: 15

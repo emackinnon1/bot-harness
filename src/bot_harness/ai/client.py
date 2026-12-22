@@ -1,0 +1,146 @@
+"""OpenAI-compatible AI client.
+
+Works against Ollama, llama.cpp, vLLM, LM Studio, etc. — anything exposing
+`/v1/chat/completions`. Two roles: a text planner and a vision grounding model.
+Structured JSON output is requested via `response_format` and validated with
+pydantic; malformed replies raise instead of being silently trusted.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from typing import Any, TypeVar
+
+import httpx
+from pydantic import BaseModel, ValidationError
+
+from bot_harness.config import Settings
+
+log = logging.getLogger(__name__)
+
+T = TypeVar("T", bound=BaseModel)
+
+
+class AIError(RuntimeError):
+    pass
+
+
+class AIClient:
+    def __init__(self, settings: Settings, client: httpx.AsyncClient | None = None) -> None:
+        self.settings = settings
+        self._client = client or httpx.AsyncClient(
+            base_url=settings.ai_base_url.rstrip("/"),
+            headers={"Authorization": f"Bearer {settings.ai_api_key}"},
+            timeout=120.0,
+        )
+
+    async def close(self) -> None:
+        await self._client.aclose()
+
+    async def chat_json(
+        self,
+        *,
+        model: str,
+        messages: list[dict[str, Any]],
+        schema: type[T],
+        max_retries: int = 2,
+    ) -> T:
+        """Call chat completions and parse the reply into `schema`.
+
+        Structured output is requested as a strict JSON schema derived from
+        the pydantic model. Some servers (e.g. LM Studio) reject
+        `json_object` but accept `json_schema`; others do the reverse, so on
+        a 400 we retry once with the other format before giving up.
+        """
+        formats: list[dict[str, Any]] = [
+            {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": schema.__name__.lower(),
+                    "schema": schema.model_json_schema(),
+                    "strict": True,
+                },
+            },
+            {"type": "json_object"},
+        ]
+        last_error: Exception | None = None
+        for attempt in range(max_retries + 1):
+            fmt = formats[min(attempt, len(formats) - 1)]
+            payload = {
+                "model": model,
+                "messages": messages,
+                "temperature": 0.4,
+                "response_format": fmt,
+            }
+            try:
+                resp = await self._client.post("/chat/completions", json=payload)
+                resp.raise_for_status()
+                content = resp.json()["choices"][0]["message"]["content"]
+                return schema.model_validate_json(content)
+            except (
+                httpx.HTTPError, KeyError, IndexError, ValidationError, json.JSONDecodeError
+            ) as exc:
+                last_error = exc
+                log.warning("AI call attempt %d failed: %s", attempt + 1, exc)
+        raise AIError(
+            f"AI call failed after {max_retries + 1} attempts: {last_error}"
+        ) from last_error
+
+    async def plan(self, *, goal: str, observation_text: str) -> Plan:
+        return await self.chat_json(
+            model=self.settings.planner_model,
+            messages=[
+                {"role": "system", "content": PLANNER_SYSTEM},
+                {"role": "user", "content": f"Goal: {goal}\n\nPage:\n{observation_text}"},
+            ],
+            schema=Plan,
+        )
+
+    async def ground(self, *, intent: str, screenshot_b64: str) -> Grounding:
+        return await self.chat_json(
+            model=self.settings.grounding_model,
+            messages=[
+                {"role": "system", "content": GROUNDING_SYSTEM},
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": f"Locate the UI element for: {intent}"},
+                        {
+                            "type": "image_url",
+                            "image_url": {"url": f"data:image/png;base64,{screenshot_b64}"},
+                        },
+                    ],
+                },
+            ],
+            schema=Grounding,
+        )
+
+
+class Plan(BaseModel):
+    """One planner decision. `action` is one of the supported primitives."""
+
+    action: str  # click_ref | type_ref | scroll | navigate | done | wait
+    ref_id: str | None = None
+    text: str | None = None
+    url: str | None = None
+    reasoning: str = ""
+
+
+class Grounding(BaseModel):
+    x: float
+    y: float
+    confidence: float = 0.0
+
+
+PLANNER_SYSTEM = """You are a browser agent. Given a goal and a list of page elements
+(each with an id like [e12], role, name, and position), choose exactly ONE next action.
+Reply with JSON only:
+{"action": "click_ref"|"type_ref"|"scroll"|"navigate"|"done"|"wait",
+ "ref_id": "...", "text": "...", "url": "...", "reasoning": "..."}
+Use click_ref/type_ref with a ref_id from the list. Use done when the goal is achieved.
+Never invent element ids."""
+
+GROUNDING_SYSTEM = """You are a visual grounding model. Given a screenshot and an intent,
+return JSON only: {"x": <pixel x>, "y": <pixel y>, "confidence": 0.0-1.0}
+for the center of the target UI element."""

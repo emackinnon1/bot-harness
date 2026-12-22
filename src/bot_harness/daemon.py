@@ -1,0 +1,273 @@
+"""Daemon: runs autonomous behaviors and the scheduled queue on a tick loop.
+
+Each tick (every `daemon_poll_seconds`):
+1. Claims due queue items and executes them through the adapter factory,
+   with full guardrail check/record/audit. Briefs are expanded to text via
+   the AI content generator at execution time.
+2. Runs due behaviors by launching the browser agent loop with a goal
+   composed from the behavior prompt, then reschedules with jitter.
+3. Refreshes account status snapshots on the `status_refresh_minutes` cadence.
+
+Honors the pause flag (data/PAUSED) and kill switch (data/KILL) every tick.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from datetime import datetime
+from pathlib import Path
+
+from bot_harness.ai.client import AIClient
+from bot_harness.ai.content import generate_content
+from bot_harness.browser.driver import BrowserDriver
+from bot_harness.config import Settings, load_platform_policy
+from bot_harness.guardrails.policy import Guardrails
+from bot_harness.platforms.factory import get_adapter
+from bot_harness.scheduler import next_run_delay
+from bot_harness.storage.db import Store
+
+log = logging.getLogger(__name__)
+CONFIG_DIR = "config"
+
+
+class Daemon:
+    def __init__(self, settings: Settings) -> None:
+        self.settings = settings
+        self.store = Store(settings.db_path)
+        self.ai = AIClient(settings)
+        self._driver: BrowserDriver | None = None
+        self._last_status_refresh = 0.0
+        self._running = True
+
+    async def start(self) -> None:
+        await self.store.init()
+        log.info("daemon started; poll=%.0fs", self.settings.daemon_poll_seconds)
+        while self._running:
+            if self.settings.paused_file.exists():
+                log.info("daemon paused; sleeping")
+                await asyncio.sleep(5)
+                continue
+            if self.settings.kill_switch_file.exists():
+                log.warning("kill switch active; daemon idle")
+                await asyncio.sleep(5)
+                continue
+            try:
+                await self.tick()
+            except Exception:  # noqa: BLE001 - daemon must survive bad items
+                log.exception("daemon tick failed")
+            await asyncio.sleep(self.settings.daemon_poll_seconds)
+
+    def stop(self) -> None:
+        self._running = False
+
+    async def tick(self) -> None:
+        await self._process_queue()
+        await self._run_due_behaviors()
+        await self._maybe_refresh_status()
+
+    # ---- queue ----
+
+    async def _process_queue(self) -> None:
+        items = await self.store.claim_due(limit=5)
+        for item in items:
+            await self._execute_queue_item(item)
+
+    async def _execute_queue_item(self, item: dict) -> None:
+        platform = item["platform"]
+        account = item["account"]
+        policy = load_platform_policy(Path(CONFIG_DIR), platform)
+        guardrails = Guardrails(
+            settings=self.settings, policy=policy, platform=platform,
+            account=account, store=self.store,
+        )
+        try:
+            text = item["exact_text"]
+            if text is None and item["brief"]:
+                generated = await generate_content(
+                    self.ai, brief=item["brief"], platform=platform
+                )
+                text = generated.text
+            if not text:
+                await self.store.mark_queue_result(item["id"], "failed", "no content")
+                return
+
+            decision = await guardrails.check_async(
+                action=item["kind"], target=item["target"], content=text
+            )
+            guardrails.audit(decision, item["kind"], queue_id=item["id"])
+            if not decision.allowed:
+                await self.store.mark_queue_result(item["id"], "skipped", decision.reason)
+                return
+
+            adapter = await self._adapter_for(platform, guardrails, account=account)
+            if item["kind"] == "post":
+                result = await adapter.post(text)
+            else:
+                result = await adapter.reply(item["target"] or "", text)
+            await adapter.close()
+
+            if result.ok:
+                guardrails.record(action=item["kind"], target=item["target"], content=text)
+                await self.store.record_action(
+                    ts=datetime.now().isoformat(timespec="seconds"),
+                    platform=platform, account=account, action=item["kind"],
+                    target=item["target"], allowed=True, reason="queue executed",
+                )
+                await self.store.mark_queue_result(item["id"], "done")
+                log.info("queue item %d done (%s)", item["id"], platform)
+                await self._reschedule_recurring(item)
+            else:
+                await self.store.mark_queue_result(item["id"], "failed", result.error)
+                log.warning("queue item %d failed: %s", item["id"], result.error)
+        except Exception as exc:  # noqa: BLE001 - one bad item must not kill the daemon
+            log.exception("queue item %d error", item["id"])
+            await self.store.mark_queue_result(item["id"], "failed", str(exc))
+
+    async def _reschedule_recurring(self, item: dict) -> None:
+        """Insert the next occurrence of a recurring queue item after success.
+
+        Failed/skipped runs never reschedule — they surface for review.
+        """
+        every = item.get("recur_every_seconds")
+        if not every:
+            return
+        next_at = item["scheduled_at"] + every
+        until = item.get("recur_until")
+        if until is not None and next_at > until:
+            log.info("queue item %d recurrence ended (until=%s)", item["id"], until)
+            return
+        new_id = await self.store.enqueue(
+            platform=item["platform"], account=item["account"], kind=item["kind"],
+            scheduled_at=next_at, exact_text=item.get("exact_text"),
+            brief=item.get("brief"), target=item.get("target"),
+            recur_every_seconds=every, recur_until=until,
+        )
+        log.info("queue item %d rescheduled as %d at %s", item["id"], new_id, next_at)
+
+    async def _adapter_for(
+        self, platform: str, guardrails: Guardrails, *, account: str = "default"
+    ):
+        """API adapters need no browser; browser platforms get a fresh driver.
+
+        API credentials are resolved from the accounts registry (decrypted);
+        falls back to legacy .env fields when no registry row exists.
+        """
+        if platform in ("bluesky", "mastodon"):
+            row = await self.store.get_account(platform, account)
+            if row:
+                from bot_harness.secrets import decrypt_value
+
+                key = self.settings.harness_master_key
+                if platform == "bluesky":
+                    password = decrypt_value(row.get("password_encrypted"), key)
+                    return get_adapter(
+                        platform, self.settings,
+                        credentials={"username": row["username"], "password": password or ""},
+                    )
+                token = decrypt_value(row.get("api_token_encrypted"), key)
+                return get_adapter(
+                    platform, self.settings,
+                    credentials={"api_token": token or ""},
+                )
+            return get_adapter(platform, self.settings)
+        driver = BrowserDriver(self.settings)
+        ai = self.ai
+        return get_adapter(
+            platform, self.settings, driver=driver, ai=ai, guardrails=guardrails,
+            account=account,
+        )
+
+    # ---- behaviors ----
+
+    async def _run_due_behaviors(self) -> None:
+        for behavior in await self.store.due_behaviors():
+            await self._run_behavior(behavior)
+
+    async def _run_behavior(self, behavior: dict) -> None:
+        name = behavior["name"]
+        platform = behavior["platform"]
+        account = behavior["account"]
+        log.info("running behavior %s on %s", name, platform)
+        policy = load_platform_policy(Path(CONFIG_DIR), platform)
+        guardrails = Guardrails(
+            settings=self.settings, policy=policy, platform=platform,
+            account=account, store=self.store,
+        )
+        # Behavior-level dry_run override: a behavior may force dry-run even
+        # when the platform policy allows live action.
+        if behavior["dry_run"]:
+            self.settings.dry_run_override_file.parent.mkdir(parents=True, exist_ok=True)
+            self.settings.dry_run_override_file.write_text("true", encoding="utf-8")
+        try:
+            if platform in ("bluesky", "mastodon"):
+                # API platforms: generate content from the prompt and post it.
+                generated = await generate_content(
+                    self.ai, brief=behavior["prompt"], platform=platform
+                )
+                decision = await guardrails.check_async(action="post", content=generated.text)
+                guardrails.audit(decision, "post", behavior=name)
+                if decision.allowed:
+                    adapter = get_adapter(platform, self.settings)
+                    result = await adapter.post(generated.text)
+                    await adapter.close()
+                    if result.ok:
+                        guardrails.record(action="post", content=generated.text)
+                        await self.store.record_action(
+                            ts=datetime.now().isoformat(timespec="seconds"),
+                            platform=platform, account=account, action="post",
+                            allowed=True, reason=f"behavior {name}",
+                        )
+            else:
+                # Browser platforms: run the agent loop with the behavior prompt.
+                driver = BrowserDriver(self.settings)
+                try:
+                    page = await driver.launch(platform, account)
+                    start_urls = [u for u in behavior["start_urls"].split(",") if u.strip()]
+                    if start_urls and page.url == "about:blank":
+                        from bot_harness.actions import human
+
+                        await human.human_navigate(page, start_urls[0].strip())
+                    from bot_harness.core.agent_loop import run_agent_loop
+
+                    await run_agent_loop(
+                        page=page, ai=self.ai, guardrails=guardrails,
+                        goal=behavior["prompt"], max_steps=15,
+                    )
+                finally:
+                    await driver.close()
+        except Exception:  # noqa: BLE001 - a bad behavior must not kill the daemon
+            log.exception("behavior %s failed", name)
+        finally:
+            # Reschedule with jitter; clear the dry-run override we may have set.
+            interval = behavior["interval_minutes"]
+            await self.store.mark_behavior_ran(name, time.time() + next_run_delay(interval))
+            self.settings.dry_run_override_file.unlink(missing_ok=True)
+
+    # ---- status ----
+
+    async def _maybe_refresh_status(self) -> None:
+        interval = self.settings.status_refresh_minutes * 60
+        if time.time() - self._last_status_refresh < interval:
+            return
+        self._last_status_refresh = time.time()
+        from bot_harness.platforms.status_browser import refresh_all_statuses
+
+        await refresh_all_statuses(self.settings, self.store)
+
+
+async def run_daemon() -> None:
+    settings = Settings()
+    daemon = Daemon(settings)
+    try:
+        await daemon.start()
+    finally:
+        await daemon.ai.close()
+
+
+def main() -> None:
+    from bot_harness.logging_config import setup_logging
+
+    setup_logging()
+    asyncio.run(run_daemon())

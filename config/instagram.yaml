@@ -1,0 +1,12 @@
+# Instagram (browser, highest detection risk). Read-only/dry-run until proven safe.
+enabled: false
+dry_run: true
+rate_limits:
+  actions_per_hour: 8
+  posts_per_day: 1
+  comments_per_day: 3
+allowed_targets: []
+blocked_terms: []
+posting_hours_start: 10
+posting_hours_end: 20
+max_actions_per_session: 10

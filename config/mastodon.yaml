@@ -1,0 +1,12 @@
+# Mastodon (API-first). Disabled until you set a token in .env and flip this.
+enabled: false
+dry_run: true
+rate_limits:
+  actions_per_hour: 20
+  posts_per_day: 5
+  comments_per_day: 10
+allowed_targets: []
+blocked_terms: []
+posting_hours_start: 8
+posting_hours_end: 22
+max_actions_per_session: 20

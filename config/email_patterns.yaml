@@ -1,0 +1,17 @@
+# Per-platform verification email matching. Senders/subjects are matched
+# case-insensitively as substrings. Edit to match what each platform sends.
+reddit:
+  senders: ["reddit.com"]
+  subjects: ["verification", "confirm your email"]
+instagram:
+  senders: ["instagram.com"]
+  subjects: ["confirmation code", "security code", "verify"]
+tiktok:
+  senders: ["tiktok.com"]
+  subjects: ["verification code", "confirm"]
+bluesky:
+  senders: ["bsky.app"]
+  subjects: ["verification", "confirm"]
+mastodon:
+  senders: []
+  subjects: ["confirmation", "verify your email address"]
