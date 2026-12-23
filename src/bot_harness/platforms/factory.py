@@ -40,15 +40,19 @@ def get_adapter(
     `credentials`, or legacy .env via `from_settings` when omitted).
     """
     platform = platform.lower()
+    proxy = settings.proxy_for(account) if account else None
     if platform == "bluesky":
         if credentials:
-            return BlueskyAdapter(credentials["username"], credentials.get("password", ""))
+            return BlueskyAdapter(
+                credentials["username"], credentials.get("password", ""), proxy=proxy
+            )
         return BlueskyAdapter.from_settings(settings)
     if platform == "mastodon":
         if credentials:
             return MastodonAdapter(
                 credentials.get("base_url") or settings.mastodon_base_url,
                 credentials.get("api_token", ""),
+                proxy=proxy,
             )
         return MastodonAdapter.from_settings(settings)
     if platform in BROWSER_PLATFORMS:

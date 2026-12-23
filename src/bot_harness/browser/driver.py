@@ -26,8 +26,57 @@ STEALTH_ARGS = [
     "--no-first-run",
     "--no-default-browser-check",
     "--password-store=basic",
-    "--use-gl=swiftshader",  # software WebGL so GPU fingerprint looks generic
+    "--use-angle=swiftshader-webgl",  # software WebGL, more plausible than --use-gl
+    "--force-device-scale-factor=1",
+    "--disable-features=TouchEvents",
 ]
+
+
+def _init_script(persona: Persona) -> str:
+    """JS injected before any page script runs.
+
+    Normalizes navigator properties that would otherwise fingerprint the
+    automation environment. Values come from the persona so they stay
+    consistent with UA/viewport/locale/timezone.
+    """
+    return f"""
+(() => {{
+  // Define on the prototype: navigator's own properties are non-configurable
+  // in current Chromium, so defineProperty(navigator, ...) is rejected.
+  const proto = Object.getPrototypeOf(navigator);
+  try {{
+    Object.defineProperty(proto, 'hardwareConcurrency',
+      {{ get: () => {persona.hardware_concurrency} }});
+    Object.defineProperty(proto, 'deviceMemory', {{ get: () => {persona.device_memory} }});
+    Object.defineProperty(proto, 'languages', {{ get: () => ['{persona.locale}', 'en'] }});
+    Object.defineProperty(proto, 'language', {{ get: () => '{persona.locale}' }});
+    const plugin = (name, filename) => ({{ name, filename, length: 0 }});
+    Object.defineProperty(proto, 'plugins', {{
+      get: () => [
+        plugin('PDF Viewer', 'internal-pdf-viewer'),
+        plugin('Chrome PDF Plugin', 'internal-pdf-viewer'),
+      ],
+    }});
+    Object.defineProperty(proto, 'mimeTypes', {{ get: () => [] }});
+  }} catch (e) {{ /* best-effort only */ }}
+}})();
+"""
+
+
+def _proxy_kwargs(proxy: dict | None) -> dict:
+    """Translate a proxies.yaml entry into Patchright proxy kwargs."""
+    if not proxy or proxy.get("type") == "wireguard":
+        # WireGuard tunnels route at the network layer; nothing to pass here.
+        return {}
+    server = proxy.get("server", "")
+    if not server:
+        return {}
+    kwargs: dict = {"server": server}
+    if proxy.get("username"):
+        kwargs["username"] = proxy["username"]
+    if proxy.get("password"):
+        kwargs["password"] = proxy["password"]
+    return kwargs
 
 
 class BrowserDriver:
@@ -35,21 +84,29 @@ class BrowserDriver:
         self.settings = settings
         self._playwright = None
         self.context: BrowserContext | None = None
+        self._persona: Persona | None = None
 
     async def launch(self, platform: str, account: str) -> Page:
         """Open (or reuse) a persistent context for one account and return its page."""
         profile_dir = self.settings.profile_dir(platform, account)
         profile_dir.mkdir(parents=True, exist_ok=True)
 
+        from bot_harness.actions.human import seed_for_account
+
+        seed_for_account(f"{platform}/{account}")
         self._playwright = await async_playwright().start()
-        persona = self.settings.persona
+        persona = self.settings.persona_for(account)
+        self._persona = persona
         kwargs: dict = {
             "user_agent": persona.user_agent,
             "viewport": {"width": persona.viewport_width, "height": persona.viewport_height},
             "locale": persona.locale,
             "timezone_id": persona.timezone_id,
-            "args": STEALTH_ARGS,
+            "args": STEALTH_ARGS + [f"--lang={persona.accept_language.split(',')[0]}"],
         }
+        proxy_kwargs = _proxy_kwargs(self.settings.proxy_for(account))
+        if proxy_kwargs:
+            kwargs["proxy"] = proxy_kwargs
         executable = os.environ.get("BROWSER_EXECUTABLE_PATH")
         if executable:
             kwargs["executable_path"] = executable
@@ -57,7 +114,28 @@ class BrowserDriver:
             str(profile_dir), **kwargs
         )
         pages = self.context.pages
-        return pages[0] if pages else await self.context.new_page()
+        page = pages[0] if pages else await self.context.new_page()
+        # Tag the page with its driver so human_navigate can re-apply the
+        # persona mask after each full page load.
+        page._bh_driver = self  # type: ignore[attr-defined]
+        try:
+            await page.evaluate(_init_script(persona))
+        except Exception:  # noqa: BLE001 - best-effort masking only
+            pass
+        return page
+
+    async def apply_persona_mask(self, page: Page) -> None:
+        """Re-apply navigator fingerprint normalization after navigation.
+
+        Overrides applied via evaluate are lost on full page loads, so
+        callers must re-apply them after each navigation.
+        """
+        if self._persona is None:
+            return
+        try:
+            await page.evaluate(_init_script(self._persona))
+        except Exception:  # noqa: BLE001 - best-effort masking only
+            pass
 
     async def close(self) -> None:
         if self.context is not None:

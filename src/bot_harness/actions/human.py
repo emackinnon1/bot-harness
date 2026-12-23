@@ -7,10 +7,17 @@ ranges instead of using fixed delays.
 
 from __future__ import annotations
 
+import hashlib
 import math
 import random
 
 from patchright.async_api import Page
+
+
+def seed_for_account(account: str) -> None:
+    """Seed the RNG per account so timing patterns differ between accounts."""
+    digest = hashlib.sha256(account.encode()).digest()
+    random.seed(int.from_bytes(digest[:8], "big"))
 
 
 def lognormal_delay(mean_ms: float = 900, sigma: float = 0.45) -> float:
@@ -31,10 +38,14 @@ def _bezier(p0: tuple[float, float], p1: tuple[float, float],
     )
 
 
+# Mouse position tracked in Python state only — never on `window`, where a
+# custom global is itself a detectable automation fingerprint.
+_mouse_pos: dict[int, tuple[float, float]] = {}
+
+
 async def human_move_to(page: Page, x: float, y: float) -> None:
     """Move the mouse along a curved path instead of teleporting."""
-    pos = await page.evaluate("() => ({x: window.__bhMouseX ?? 640, y: window.__bhMouseY ?? 400})")
-    start = (float(pos["x"]), float(pos["y"]))
+    start = _mouse_pos.get(id(page), (640.0, 400.0))
     # Control points offset perpendicular to the straight line.
     dx, dy = x - start[0], y - start[1]
     length = max(1.0, math.hypot(dx, dy))
@@ -47,9 +58,7 @@ async def human_move_to(page: Page, x: float, y: float) -> None:
         px, py = _bezier(start, p1, p2, (x, y), i / steps)
         await page.mouse.move(px, py)
         await page.wait_for_timeout(random.uniform(8, 30))
-    await page.evaluate(
-        "(p) => { window.__bhMouseX = p.x; window.__bhMouseY = p.y; }", {"x": x, "y": y}
-    )
+    _mouse_pos[id(page)] = (x, y)
 
 
 async def human_click(page: Page, x: float, y: float) -> None:
@@ -80,4 +89,10 @@ async def human_scroll(page: Page, direction: int = 1) -> None:
 async def human_navigate(page: Page, url: str) -> None:
     await human_wait(page, mean_ms=600)
     await page.goto(url, wait_until="domcontentloaded")
+    # Re-apply fingerprint normalization lost on the full page load.
+    from bot_harness.browser.driver import BrowserDriver
+
+    driver = getattr(page, "_bh_driver", None)
+    if isinstance(driver, BrowserDriver):
+        await driver.apply_persona_mask(page)
     await human_wait(page, mean_ms=1200)

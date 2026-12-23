@@ -1,0 +1,53 @@
+# Per-account browser personas. Each must be internally consistent:
+# UA OS string, viewport, locale, timezone, and Accept-Language must agree
+# with each other AND with the account's exit-IP region.
+#
+# All are Chromium-based (the harness drives Chromium). Vary OS string,
+# viewport, locale, and timezone per account so accounts don't share a
+# fingerprint. Assign an account to a persona via `persona_for()` mapping
+# in config.py (account slug -> persona name), or by naming the account
+# after the persona.
+personas:
+  us-east-desktop:
+    user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    os_string: "Windows NT 10.0; Win64; x64"
+    viewport_width: 1920
+    viewport_height: 1080
+    locale: "en-US"
+    timezone_id: "America/New_York"
+    accept_language: "en-US,en;q=0.9"
+    hardware_concurrency: 8
+    device_memory: 8
+
+  us-west-laptop:
+    user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
+    os_string: "Windows NT 10.0; Win64; x64"
+    viewport_width: 1536
+    viewport_height: 864
+    locale: "en-US"
+    timezone_id: "America/Los_Angeles"
+    accept_language: "en-US,en;q=0.9"
+    hardware_concurrency: 4
+    device_memory: 8
+
+  eu-desktop:
+    user_agent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    os_string: "Linux x86_64"
+    viewport_width: 1440
+    viewport_height: 900
+    locale: "en-GB"
+    timezone_id: "Europe/London"
+    accept_language: "en-GB,en;q=0.9"
+    hardware_concurrency: 8
+    device_memory: 16
+
+  mac-laptop:
+    user_agent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    os_string: "Macintosh; Intel Mac OS X 14_5"
+    viewport_width: 1512
+    viewport_height: 982
+    locale: "en-US"
+    timezone_id: "America/Chicago"
+    accept_language: "en-US,en;q=0.9"
+    hardware_concurrency: 8
+    device_memory: 16

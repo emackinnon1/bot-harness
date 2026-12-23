@@ -90,6 +90,48 @@ class RegistrationManager:
         event.set()
         return True
 
+    async def _run_with_handoff(self, page, ai, guardrails, job: RegistrationJob):
+        """Run the agent loop in segments, pausing at CAPTCHA/2FA handoffs.
+
+        After each segment we check the latest observation for handoff markers;
+        if found, the job waits (up to 10 minutes) for the user to signal
+        completion via `signal_handoff_done`, then resumes with a fresh goal.
+        """
+        from bot_harness.core.agent_loop import run_agent_loop
+        from bot_harness.perception.capture import perceive
+
+        base_goal = (
+            f"Register a new account on {job.platform} with username "
+            f"{job.username}, email {job.email}, and password {job.password}. "
+            "Fill in the sign-up form. If you see a CAPTCHA or verification "
+            "code step, stop and wait - the user will complete it manually."
+        )
+        result = await run_agent_loop(
+            page=page, ai=ai, guardrails=guardrails, goal=base_goal, max_steps=20
+        )
+        event = self._handoff_events.get(f"{job.platform}/{job.account}")
+        while True:
+            observation = await perceive(page)
+            text = observation.to_text().lower()
+            if not any(marker in text for marker in HANDOFF_MARKERS):
+                return result
+            job.status = "awaiting_handoff"
+            log.info("registration %s/%s awaiting manual handoff", job.platform, job.account)
+            try:
+                await asyncio.wait_for(event.wait(), timeout=600)
+            except TimeoutError:
+                job.error = "handoff timed out after 10 minutes"
+                return result
+            event.clear()
+            job.status = "running"
+            log.info("registration %s/%s resuming after handoff", job.platform, job.account)
+            result = await run_agent_loop(
+                page=page, ai=ai, guardrails=guardrails,
+                goal=f"Continue registering {job.username} on {job.platform}. "
+                     "The user has completed the verification step.",
+                max_steps=10,
+            )
+
     async def run(self, job: RegistrationJob) -> RegistrationJob:
         """Drive registration for one job. Returns the finished job."""
         job.status = "running"
@@ -104,23 +146,14 @@ class RegistrationManager:
 
             ai = AIClient(self.settings)
             try:
-                goal = (
-                    f"Register a new account on {job.platform} with username "
-                    f"{job.username}, email {job.email}, and password {job.password}. "
-                    "Fill in the sign-up form. If you see a CAPTCHA or verification "
-                    "code step, stop and wait - the user will complete it manually."
-                )
                 from bot_harness.config import load_platform_policy
-                from bot_harness.core.agent_loop import run_agent_loop
 
                 policy = load_platform_policy(Path("config"), job.platform)
                 guardrails = Guardrails(
                     settings=self.settings, policy=policy,
                     platform=job.platform, account=job.account, store=self.store,
                 )
-                result = await run_agent_loop(
-                    page=page, ai=ai, guardrails=guardrails, goal=goal, max_steps=20
-                )
+                result = await self._run_with_handoff(page, ai, guardrails, job)
             finally:
                 await ai.close()
 

@@ -1,0 +1,17 @@
+# Per-account proxy binding. The harness routes browser and API traffic
+# for an account through its proxy so both exit from the same IP.
+#
+# WireGuard accounts use a tunnel brought up by the `wireguard` compose
+# service (see docker/wireguard/README.md); their traffic is already routed,
+# so no per-request proxy is needed. HTTP/SOCKS5 entries are passed directly
+# to Chromium and httpx.
+#
+# Example:
+# accounts:
+#   gardener:
+#     type: wireguard
+#     tunnel: wg0
+#   main:
+#     type: socks5
+#     server: "127.0.0.1:1080"
+accounts: {}

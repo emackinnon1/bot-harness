@@ -18,17 +18,21 @@ class MastodonAdapter(PlatformAdapter):
         *,
         client: httpx.AsyncClient | None = None,
         settings: Settings | None = None,
+        proxy: dict | None = None,
     ) -> None:
         # Credentials come from the accounts registry (or legacy .env via
         # `from_settings`).
         self.base_url = base_url.rstrip("/")
         self.access_token = access_token
         self.settings = settings
-        self._client = client or httpx.AsyncClient(
-            base_url=self.base_url,
-            headers={"Authorization": f"Bearer {access_token}"},
-            timeout=30.0,
-        )
+        client_kwargs: dict = {
+            "base_url": self.base_url,
+            "headers": {"Authorization": f"Bearer {access_token}"},
+            "timeout": 30.0,
+        }
+        if proxy and proxy.get("type") != "wireguard" and proxy.get("server"):
+            client_kwargs["proxy"] = proxy["server"]
+        self._client = client or httpx.AsyncClient(**client_kwargs)
 
     @classmethod
     def from_settings(cls, settings: Settings) -> MastodonAdapter:

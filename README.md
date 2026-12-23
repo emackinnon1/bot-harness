@@ -13,12 +13,16 @@ Reddit, Bluesky/Mastodon, and Instagram/TikTok.
   default.
 - **API-first** where possible: Bluesky (AT Protocol) and Mastodon use official
   APIs; Reddit/Instagram/TikTok use the browser harness.
+- **Daemon**: runs autonomous behaviors and the scheduled queue on a jittered
+  schedule, plus periodic account-status refreshes.
+- **Accounts registry**: encrypted credential storage for a fleet of accounts
+  per platform, with email provisioning and an automated registration wizard.
 
 ## Quick start
 
 ```bash
-cp .env.example .env   # set AI_BASE_URL / models, platform credentials
-docker compose up --build
+cp .env.example .env   # set AI_BASE_URL / models, DASHBOARD_TOKEN
+make up                # builds the linux/arm64 image; starts dashboard + daemon
 ```
 
 The image is pinned to `linux/arm64` (Raspberry Pi 5). On an Apple Silicon Mac
@@ -26,10 +30,12 @@ the build is native; on the Pi it runs unmodified. If Patchright's bundled
 Chromium download fails on the Pi, install Debian's `chromium` package and set
 `BROWSER_EXECUTABLE_PATH=/usr/bin/chromium`.
 
+Useful targets: `make help`, `make test`, `make dry-run`, `make run LIVE=1`,
+`make status`, `make kill`, `make pause` / `make resume`.
+
 ## Manual login (browser platforms)
 
-Log in once, interactively, into a persistent profile — no passwords are stored
-in this codebase:
+Log in once, interactively, into a persistent profile:
 
 ```bash
 docker compose run --rm harness bot-harness run --platform reddit \
@@ -43,22 +49,17 @@ bot-harness dry-run --platform reddit --account default \
   --url https://www.reddit.com/r/technology/ --goal "Browse and summarize top posts"
 ```
 
-## Safety
-
-Automation may violate platform Terms of Service. Guardrails reduce risk but do
-not guarantee it. No CAPTCHA solving is implemented or planned. Use your own
-accounts only; no proxies or multi-account fleets in v1.
-
 ## Dashboard
 
 Runs as a separate `dashboard` compose service (so a dashboard crash can't
-affect the agent loop), sharing only the `./data` volume. Read-only views over
-the audit log and SQLite: kill-switch/pause state, per-platform policies and
-hourly usage, scheduler next-run times, recent audit decisions.
+affect the agent loop), sharing only the `./data` volume. Views over the audit
+log and SQLite: kill-switch/pause state, per-platform policies and hourly
+usage, scheduler next-run times, recent audit decisions, behaviors, queue,
+account status, and the accounts registry.
 
 ```bash
 # Set DASHBOARD_TOKEN in .env first — controls are disabled without one.
-docker compose up -d dashboard
+make up
 open http://127.0.0.1:8080   # localhost only by default; change the port
                              # mapping in docker-compose.yml for LAN access
 ```
@@ -68,3 +69,84 @@ Controls (pause/resume scheduler, force dry-run on/off, kill switch) require
 (`data/PAUSED`, `data/DRY_RUN_OVERRIDE`, `data/KILL`) — they never drive the
 browser. The scheduler re-checks the pause flag every 5s; the dry-run override
 takes effect on the next guardrail check.
+
+Behaviors, queue items, and accounts are managed from the dashboard via modal
+forms (add/edit/delete), with the CLI equivalents (`bot-harness behavior`,
+`bot-harness queue`, `bot-harness account`) for scripting.
+
+## Accounts & registration
+
+Credentials live in an encrypted SQLite registry (Fernet, keyed by
+`HARNESS_MASTER_KEY` in `.env`). Generate the key once:
+
+```bash
+bot-harness secrets init   # writes HARNESS_MASTER_KEY to .env
+```
+
+Losing the master key makes all stored credentials unrecoverable — back it up.
+
+### Add an existing account
+
+Dashboard: **Accounts → "+ Add existing account"** (password/token/TOTP fields
+are write-only; blank on edit keeps the existing value). Or via CLI:
+
+```bash
+bot-harness account add --platform reddit --account gardener \
+  --username gardener1 --email you+reddit-gardener@gmail.com --password '...'
+```
+
+### Create a new account (registration wizard)
+
+**Dashboard (recommended):**
+
+1. `make up` and open http://127.0.0.1:8080
+2. Click **"+ Create new account"** in the Accounts section
+3. Pick platform + account slug, click **Start registration**
+4. The browser agent drives sign-up; if it hits a CAPTCHA/verification step,
+   the status shows `awaiting_handoff` and an **"I've completed the
+   verification step"** button appears — complete it manually, click the button,
+   and the loop resumes
+5. On success, credentials are saved encrypted to the registry
+
+**CLI:**
+
+```bash
+docker compose run --rm harness bot-harness register \
+  --platform reddit --account gardener --username myname
+```
+
+Email provisioning is plus-addressing by default (`you+reddit-gardener@gmail.com`
+from `EMAIL_BASE_ADDRESS`); set `EMAIL_MODE=catchall` + `EMAIL_DOMAIN` to use a
+catch-all domain instead. Verification codes are fetched from your mailbox via
+IMAP (use an app password, not your main password) when configured.
+
+## Autonomous behaviors & scheduled queue
+
+Behaviors are prompt-driven autonomous runs on a jittered interval:
+
+```bash
+bot-harness behavior add --name gardening --platform reddit \
+  --prompt "You are a funny and witty gardening hobbyist..." --interval 240
+bot-harness behavior enable --name gardening
+```
+
+Queue items post exact text or AI-generated briefs at scheduled times, with
+optional recurrence:
+
+```bash
+bot-harness queue add --platform bluesky --kind post \
+  --text "Hello world" --in-minutes 60
+bot-harness queue add --platform reddit --kind comment \
+  --brief "funny reply about tomatoes" --recur-every 6h --recur-until 7d
+```
+
+The daemon executes due items and behaviors, honoring pause/kill flags,
+guardrails, and daily limits. Failed recurring items are not rescheduled —
+they surface as `failed` for review.
+
+## Safety
+
+Automation may violate platform Terms of Service. Guardrails reduce risk but do
+not guarantee it. No CAPTCHA solving is implemented or planned — registration
+and login flows hand off to you at verification steps. Use your own accounts
+only; no proxies in v1.

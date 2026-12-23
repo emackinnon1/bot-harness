@@ -189,6 +189,87 @@ def cmd_account(args: argparse.Namespace) -> int:
     return asyncio.run(_run())
 
 
+async def _fingerprint_probe(page) -> dict:
+    return await page.evaluate(
+        """() => {
+          const gl = document.createElement('canvas').getContext('webgl');
+          let renderer = 'n/a';
+          if (gl) {
+            const ext = gl.getExtension('WEBGL_debug_renderer_info');
+            if (ext) renderer = gl.getParameter(ext.UNMASKED_RENDERER_WEBGL);
+          }
+          return {
+            userAgent: navigator.userAgent,
+            webdriver: navigator.webdriver,
+            language: navigator.language,
+            languages: navigator.languages,
+            hardwareConcurrency: navigator.hardwareConcurrency,
+            deviceMemory: navigator.deviceMemory || null,
+            timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+            screen: [screen.width, screen.height],
+            plugins: navigator.plugins.length,
+            webglRenderer: renderer,
+          };
+        }"""
+    )
+
+
+def cmd_fingerprint(args: argparse.Namespace) -> int:
+    """Launch a browser for one account and report its fingerprint surface."""
+    settings = _settings()
+
+    async def _run() -> int:
+        from bot_harness.browser.driver import BrowserDriver
+
+        driver = BrowserDriver(settings)
+        try:
+            page = await driver.launch(args.platform, args.account)
+            await page.goto("about:blank")
+            await driver.apply_persona_mask(page)
+            info = await _fingerprint_probe(page)
+            persona = settings.persona_for(args.account)
+            print(json.dumps({
+                "account": args.account,
+                "persona": persona.name,
+                "expected_user_agent": persona.user_agent,
+                "expected_timezone": persona.timezone_id,
+                "expected_locale": persona.locale,
+                **info,
+            }, indent=2))
+            return 0
+        finally:
+            await driver.close()
+
+    return asyncio.run(_run())
+
+
+def cmd_register(args: argparse.Namespace) -> int:
+    """Drive an automated registration (browser + handoff at CAPTCHA/2FA)."""
+    settings = _settings()
+
+    async def _run() -> int:
+        from bot_harness.platforms.registration import RegistrationManager
+
+        store = Store(settings.db_path)
+        await store.init(settings=settings)
+        manager = RegistrationManager(settings, store)
+        job = manager.start(
+            platform=args.platform, account=args.account, username=args.username or None
+        )
+        print(json.dumps({
+            "platform": job.platform, "account": job.account,
+            "username": job.username, "email": job.email,
+            "note": "password generated and stored encrypted on success",
+        }))
+        finished = await manager.run(job)
+        print(json.dumps({
+            "status": finished.status, "error": finished.error,
+        }))
+        return 0 if finished.status == "done" else 1
+
+    return asyncio.run(_run())
+
+
 # ---- queue ----
 
 def _parse_duration(value: str) -> float:
@@ -340,6 +421,17 @@ def main() -> None:
     adel.add_argument("--platform", required=True)
     adel.add_argument("--account", default="default")
     adel.set_defaults(func=cmd_account)
+
+    p = sub.add_parser("register")
+    p.add_argument("--platform", required=True)
+    p.add_argument("--account", required=True)
+    p.add_argument("--username", default="")
+    p.set_defaults(func=cmd_register)
+
+    p = sub.add_parser("fingerprint")
+    p.add_argument("--platform", default="reddit")
+    p.add_argument("--account", default="default")
+    p.set_defaults(func=cmd_fingerprint)
 
     args = parser.parse_args()
     raise SystemExit(args.func(args))

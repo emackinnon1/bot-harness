@@ -54,6 +54,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings()
     app = FastAPI(title="Bot Harness Dashboard", docs_url=None, redoc_url=None)
 
+    # Registration jobs run in the dashboard process (it has Xvfb via the
+    # entrypoint). One manager per app instance; jobs are tracked in memory.
+    from bot_harness.platforms.registration import RegistrationManager
+
+    registration_manager = RegistrationManager(settings, Store(settings.db_path))
+
     def require_token(authorization: str | None, token: str | None) -> None:
         if not settings.dashboard_token:
             raise HTTPException(
@@ -384,6 +390,60 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         totp = pyotp.TOTP(secret)
         return {"code": totp.now(), "remaining_seconds": 30 - (int(time.time()) % 30)}
 
+    @app.post("/api/register")
+    async def api_register_start(
+        platform: str = Form(...),
+        account: str = Form(...),
+        username: str = Form(default=""),
+        authorization: str | None = Header(default=None),
+        query_token: str | None = Query(default=None, alias="token"),
+    ):
+        require_token(authorization, query_token)
+        if platform not in PLATFORMS:
+            raise HTTPException(status_code=422, detail=f"unknown platform {platform!r}")
+        try:
+            job = registration_manager.start(
+                platform=platform, account=account, username=username or None
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        import asyncio
+
+        asyncio.create_task(registration_manager.run(job))
+        return {
+            "platform": job.platform, "account": job.account,
+            "username": job.username, "email": job.email, "status": job.status,
+        }
+
+    @app.get("/api/register/status")
+    async def api_register_status(
+        platform: str = Query(...),
+        account: str = Query(...),
+        authorization: str | None = Header(default=None),
+        query_token: str | None = Query(default=None, alias="token"),
+    ):
+        require_token(authorization, query_token)
+        job = registration_manager.get(platform, account)
+        if job is None:
+            raise HTTPException(status_code=404, detail="no such registration job")
+        return {
+            "platform": job.platform, "account": job.account,
+            "username": job.username, "email": job.email,
+            "status": job.status, "error": job.error,
+        }
+
+    @app.post("/api/register/handoff-done")
+    async def api_register_handoff(
+        platform: str = Form(...),
+        account: str = Form(...),
+        authorization: str | None = Header(default=None),
+        query_token: str | None = Query(default=None, alias="token"),
+    ):
+        require_token(authorization, query_token)
+        if not registration_manager.signal_handoff_done(platform, account):
+            raise HTTPException(status_code=404, detail="no awaiting job for this account")
+        return {"platform": platform, "account": account, "resumed": True}
+
     @app.get("/", response_class=HTMLResponse)
     async def index(request: Request) -> HTMLResponse:
         status = await api_status()
@@ -605,7 +665,8 @@ def _render(d: dict) -> str:
         "  ov.addEventListener('click', e => { if (e.target === ov) ov.classList.remove('open'); }));",
         "</script>",
         f"<h2>Platforms</h2><div class='cards'>{cards}</div>",
-        "<h2>Accounts <button type='button' id='add-account-btn'>+ Add account</button></h2><table>"
+        "<h2>Accounts <button type='button' id='add-account-btn'>+ Add existing account</button>"
+        " <button type='button' id='create-account-btn'>+ Create new account</button></h2><table>"
         "<tr><th>Platform</th><th>Account</th><th>Username</th><th>Email</th>"
         "<th>Status</th><th>Password/Token/TOTP</th><th></th></tr>"
         f"{registry_rows}</table>",
@@ -632,6 +693,7 @@ def _render(d: dict) -> str:
         _behavior_modal(d),
         _queue_modal(d),
         _account_modal(d),
+        _register_modal(),
         "</body></html>",
     ]
     return "\n".join(parts)
@@ -833,6 +895,60 @@ def _account_modal(d: dict) -> str:
         "  const r = await postForm('/api/account/save', body);"
         "  if (r.ok) { closeModal('account-modal'); setTimeout(() => location.reload(), 400); }"
         "  else err.textContent = r.status + ' ' + r.text;"
+        "});"
+        "</script>"
+    )
+
+
+def _register_modal() -> str:
+    """Registration wizard modal: start a job, poll status, signal handoff."""
+    return (
+        "<div class='modal-overlay' id='register-modal'><div class='modal'>"
+        "<h2>Create new account</h2>"
+        "<form id='register-form'>"
+        "<label>Platform <select name='platform'>" + _platform_options() + "</select></label>"
+        "<label>Account slug <input name='account' required></label>"
+        "<label>Username (optional, auto-generated if blank) <input name='username'></label>"
+        "<p class='error' id='register-error'></p>"
+        "<button type='submit'>Start registration</button> "
+        "<button type='button' onclick=\"closeModal('register-modal')\">Cancel</button>"
+        "</form>"
+        "<div id='register-status' style='margin-top:1rem'></div>"
+        "<button type='button' id='handoff-done-btn' style='display:none'>"
+        "I've completed the verification step</button>"
+        "</div></div>"
+        "<script>"
+        "let regPoll = null;"
+        "document.getElementById('create-account-btn').addEventListener('click', () => openModal('register-modal'));"
+        "document.getElementById('register-form').addEventListener('submit', async e => {"
+        "  e.preventDefault(); const f = e.target; const err = document.getElementById('register-error');"
+        "  const body = new URLSearchParams({ platform: f.platform.value, account: f.account.value, username: f.username.value });"
+        "  const r = await postForm('/api/register', body);"
+        "  if (!r.ok) { err.textContent = r.status + ' ' + r.text; return; }"
+        "  const job = JSON.parse(r.text);"
+        "  document.getElementById('register-status').textContent = "
+        "    'Started: ' + job.platform + '/' + job.account + ' as ' + job.username + ' (' + job.email + ')';"
+        "  pollRegistration(job.platform, job.account);"
+        "});"
+        "async function pollRegistration(platform, account) {"
+        "  clearInterval(regPoll);"
+        "  regPoll = setInterval(async () => {"
+        "    const t = sessionStorage.getItem('bh_token') || '';"
+        "    const resp = await fetch('/api/register/status?platform=' + encodeURIComponent(platform)"
+        "      + '&account=' + encodeURIComponent(account), { headers: { 'Authorization': 'Bearer ' + t } });"
+        "    if (!resp.ok) return;"
+        "    const job = await resp.json();"
+        "    document.getElementById('register-status').textContent = "
+        "      'Status: ' + job.status + (job.error ? ' - ' + job.error : '');"
+        "    document.getElementById('handoff-done-btn').style.display = "
+        "      job.status === 'awaiting_handoff' ? '' : 'none';"
+        "    if (['done', 'failed'].includes(job.status)) { clearInterval(regPoll); }"
+        "  }, 3000);"
+        "}"
+        "document.getElementById('handoff-done-btn').addEventListener('click', async () => {"
+        "  const f = document.getElementById('register-form');"
+        "  const r = await postForm('/api/register/handoff-done', new URLSearchParams({ platform: f.platform.value, account: f.account.value }));"
+        "  statusEl.textContent = ' -> ' + r.status + ' ' + r.text;"
         "});"
         "</script>"
     )

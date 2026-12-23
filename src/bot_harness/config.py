@@ -10,16 +10,47 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Persona(BaseModel):
-    """Browser identity. Deliberately x86_64 Chrome so nothing leaks ARM/Pi/headless."""
+    """Browser identity. Deliberately x86_64 Chrome so nothing leaks ARM/Pi/headless.
 
+    All fields must be internally consistent: the UA OS string, viewport,
+    locale, timezone, and Accept-Language must agree with each other and
+    with the account's exit-IP region.
+    """
+
+    name: str = "default"
     user_agent: str = (
         "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
         "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
     )
+    os_string: str = "Linux x86_64"  # must match the UA's OS token
     viewport_width: int = 1280
     viewport_height: int = 800
     locale: str = "en-US"
     timezone_id: str = "America/New_York"
+    accept_language: str = "en-US,en;q=0.9"
+    hardware_concurrency: int = 8
+    device_memory: int = 8
+
+
+def load_personas(config_dir: Path) -> dict[str, Persona]:
+    """Load config/personas.yaml into {name: Persona}. Empty if missing."""
+    path = config_dir / "personas.yaml"
+    if not path.exists():
+        return {}
+    data = yaml.safe_load(path.read_text()) or {}
+    personas = {}
+    for name, values in (data.get("personas") or {}).items():
+        personas[name] = Persona(name=name, **values)
+    return personas
+
+
+def load_proxy_config(config_dir: Path) -> dict[str, dict]:
+    """Load config/proxies.yaml into {account: proxy dict}. Empty if missing."""
+    path = config_dir / "proxies.yaml"
+    if not path.exists():
+        return {}
+    data = yaml.safe_load(path.read_text()) or {}
+    return data.get("accounts") or {}
 
 
 class RateLimits(BaseModel):
@@ -115,6 +146,25 @@ class Settings(BaseSettings):
 
     def profile_dir(self, platform: str, account: str) -> Path:
         return self.profiles_dir / f"{platform}-{account}"
+
+    def persona_for(self, account: str, config_dir: Path | None = None) -> Persona:
+        """Resolve the persona for an account.
+
+        Lookup order: account slug matches a persona name in
+        config/personas.yaml, then the first persona in the file, then the
+        built-in default. Each account should get its own persona so
+        fingerprints don't correlate across accounts.
+        """
+        personas = load_personas(config_dir or Path("config"))
+        if account in personas:
+            return personas[account]
+        if personas:
+            return next(iter(personas.values()))
+        return self.persona
+
+    def proxy_for(self, account: str, config_dir: Path | None = None) -> dict | None:
+        """Return the proxy binding for an account, or None (direct connection)."""
+        return load_proxy_config(config_dir or Path("config")).get(account)
 
 
 def load_platform_policy(config_dir: Path, platform: str) -> PlatformPolicy:
