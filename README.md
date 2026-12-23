@@ -150,3 +150,18 @@ Automation may violate platform Terms of Service. Guardrails reduce risk but do
 not guarantee it. No CAPTCHA solving is implemented or planned — registration
 and login flows hand off to you at verification steps. Use your own accounts
 only; no proxies in v1.
+
+## Known limitations
+
+- **WebGL reports SwiftShader (software rendering).** The Pi has no GPU, so
+  Chromium renders via SwiftShader and `WEBGL_debug_renderer_info` exposes a
+  software renderer string. A real GPU or a more convincing ANGLE backend
+  would be needed to hide that — and datacenter/software renderers are
+  themselves a fingerprint signal. Verify with
+  `bot-harness fingerprint --platform reddit --account <account>`.
+- **Per-account personas share one exit IP per VPS.** One WireGuard server
+  means one public IP across all its peers; distinct exit IPs per account
+  require additional VPS instances.
+- **CDP accessibility tree is opt-in** (`AX_TREE_ENABLED`). Enabling it
+  reintroduces protocol-level exposure that the stealth design avoids;
+  screenshot-only perception is the default.
