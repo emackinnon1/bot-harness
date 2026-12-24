@@ -43,7 +43,7 @@ def test_behavior_save_create_and_update(client, settings):
     }, headers=AUTH)
     assert resp.json()["updated"] is True
 
-    behaviors = client.get("/api/status").json()["behaviors"]
+    behaviors = client.get("/api/status", headers=AUTH).json()["behaviors"]
     assert len(behaviors) == 1
     b = behaviors[0]
     assert b["platform"] == "bluesky" and b["account"] == "alt"
@@ -66,7 +66,7 @@ def test_behavior_delete(client):
     assert client.post("/api/behavior/delete", data={"name": "temp"}, headers=AUTH).json() == {
         "name": "temp", "deleted": True
     }
-    assert client.get("/api/status").json()["behaviors"] == []
+    assert client.get("/api/status", headers=AUTH).json()["behaviors"] == []
     resp = client.post("/api/behavior/delete", data={"name": "temp"}, headers=AUTH)
     assert resp.status_code == 404
 
@@ -84,7 +84,7 @@ def test_queue_add_with_recurrence(client):
         "in_minutes": 0, "recur_every_seconds": 86400, "recur_until": time.time() + 7 * 86400,
     }, headers=AUTH)
     assert resp.status_code == 200
-    item = client.get("/api/status").json()["queue"][0]
+    item = client.get("/api/status", headers=AUTH).json()["queue"][0]
     assert item["recur_every_seconds"] == 86400.0
     assert item["recur_until"] is not None
 
@@ -98,7 +98,7 @@ def test_queue_update_pending_only(client):
         "text": "edited", "in_minutes": 30,
     }, headers=AUTH)
     assert resp.json() == {"id": item_id, "updated": True}
-    item = client.get("/api/status").json()["queue"][0]
+    item = client.get("/api/status", headers=AUTH).json()["queue"][0]
     assert item["kind"] == "comment" and item["exact_text"] == "edited"
     # Cancel it, then update must fail (no longer pending).
     client.post("/api/queue/cancel", data={"item_id": item_id}, headers=AUTH)
@@ -106,6 +106,27 @@ def test_queue_update_pending_only(client):
         "item_id": item_id, "platform": "reddit", "kind": "post", "text": "too late",
     }, headers=AUTH)
     assert resp.status_code == 404
+
+def test_queue_mutations_are_scoped_to_account(client):
+    headers = AUTH
+    for slug in ("first", "second"):
+        client.post("/api/account/save", data={
+            "platform": "reddit", "account": slug, "username": slug,
+        }, headers=headers)
+    item_id = client.post("/api/queue", data={
+        "platform": "reddit", "account": "first", "kind": "post", "text": "private",
+    }, headers=headers).json()["id"]
+    response = client.post("/api/queue/update", data={
+        "item_id": item_id, "platform": "reddit", "account": "second", "kind": "post",
+        "text": "cross-account edit",
+    }, headers=headers)
+    assert response.status_code == 404
+    response = client.post("/api/queue/cancel", data={
+        "item_id": item_id, "platform": "reddit", "account": "second",
+    }, headers=headers)
+    assert response.status_code == 404
+    item = client.get("/api/status", headers=headers).json()["queue"][0]
+    assert item["exact_text"] == "private" and item["status"] == "pending"
 
 
 def test_queue_update_validation(client):

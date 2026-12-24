@@ -12,6 +12,7 @@ Stealth notes:
 
 from __future__ import annotations
 
+import fcntl
 import os
 
 from patchright.async_api import BrowserContext, Page, async_playwright
@@ -79,17 +80,29 @@ def _proxy_kwargs(proxy: dict | None) -> dict:
     return kwargs
 
 
+class ProfileBusy(RuntimeError):
+    pass
+
+
 class BrowserDriver:
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
         self._playwright = None
         self.context: BrowserContext | None = None
         self._persona: Persona | None = None
+        self._profile_lock = None
 
     async def launch(self, platform: str, account: str) -> Page:
         """Open (or reuse) a persistent context for one account and return its page."""
         profile_dir = self.settings.profile_dir(platform, account)
         profile_dir.mkdir(parents=True, exist_ok=True)
+        lock = (profile_dir / ".harness.lock").open("a")
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            lock.close()
+            raise ProfileBusy("Account browser profile is already in use") from None
+        self._profile_lock = lock
 
         from bot_harness.actions.human import seed_for_account
 
@@ -138,12 +151,19 @@ class BrowserDriver:
             pass
 
     async def close(self) -> None:
-        if self.context is not None:
-            await self.context.close()
+        try:
+            if self.context is not None:
+                await self.context.close()
+        finally:
             self.context = None
-        if self._playwright is not None:
-            await self._playwright.stop()
-            self._playwright = None
+            try:
+                if self._playwright is not None:
+                    await self._playwright.stop()
+            finally:
+                self._playwright = None
+                if self._profile_lock is not None:
+                    self._profile_lock.close()
+                    self._profile_lock = None
 
 
 def persona_from_settings(settings: Settings) -> Persona:

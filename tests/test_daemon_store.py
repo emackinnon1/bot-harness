@@ -7,6 +7,124 @@ from bot_harness.guardrails.policy import Guardrails
 from bot_harness.storage.db import Store
 
 
+@pytest.mark.asyncio
+async def test_offline_migration_backup_and_preservation(tmp_path):
+    import sqlite3
+
+    from bot_harness.storage.db import SCHEMA
+    from bot_harness.storage.maintenance import migrate_database
+
+    path = tmp_path / "legacy.db"
+    with sqlite3.connect(path) as db:
+        db.executescript(SCHEMA)
+        db.execute("INSERT INTO accounts(platform,account,username,password_encrypted,created_at) "
+                   "VALUES ('reddit','one','user','ciphertext','old')")
+    result = await migrate_database(path, tmp_path / "backups")
+    assert result["versions"] == [1, 2]
+    assert result["preserved"] and result["counts"]["accounts"] == 1
+    with sqlite3.connect(result["backup"]) as db:
+        assert db.execute("SELECT password_encrypted FROM accounts").fetchone()[0] == "ciphertext"
+        assert "account_id" not in [row[1] for row in db.execute("PRAGMA table_info(actions)")]
+    assert (await migrate_database(path, tmp_path / "backups"))["preserved"]
+
+
+@pytest.mark.asyncio
+async def test_failed_status_preserves_last_successful_metrics(tmp_path):
+    store = Store(tmp_path / "db")
+    await store.init()
+    await store.upsert_account_status(platform="reddit", account="a", username="user",
+                                      metrics={"karma": "42"}, source="browser")
+    original = (await store.list_account_status())[0]
+    await store.upsert_account_status(platform="reddit", account="a", username=None,
+                                      metrics={}, source="browser", error="Session expired")
+    stale = (await store.list_account_status())[0]
+    assert stale["metrics"] == original["metrics"]
+    assert stale["fetched_at"] == original["fetched_at"]
+    assert stale["username"] == "user" and stale["error"] == "Session expired"
+
+
+@pytest.mark.asyncio
+async def test_account_id_backfill_preserves_legacy_records(tmp_path):
+    import aiosqlite
+
+    from bot_harness.storage.db import SCHEMA
+
+    path = tmp_path / "legacy.db"
+    async with aiosqlite.connect(path) as db:
+        await db.executescript(SCHEMA)
+        await db.execute(
+            "INSERT INTO accounts (id, platform, account, username, password_encrypted, "
+            "created_at) VALUES (42, 'reddit', 'known', 'gardener', 'ciphertext', 'old')"
+        )
+        for account in ("known", "missing"):
+            await db.execute(
+                "INSERT INTO queue_items (platform, account, kind, scheduled_at, "
+                "exact_text, created_at) VALUES ('reddit', ?, 'post', 100, 'original', 'old')",
+                (account,),
+            )
+        await db.commit()
+    store = Store(path)
+    await store.init()
+    await store.init()
+    async with store._connect() as db:
+        cursor = await db.execute(
+            "SELECT q.account, q.account_id, q.exact_text, a.status "
+            "FROM queue_items q JOIN accounts a ON a.id=q.account_id ORDER BY q.id"
+        )
+        rows = await cursor.fetchall()
+        assert rows[0] == ("known", 42, "original", "active")
+        assert rows[1][0] == "missing" and rows[1][3] == "disabled"
+        cursor = await db.execute("SELECT password_encrypted FROM accounts WHERE id=42")
+        assert (await cursor.fetchone())[0] == "ciphertext"
+        cursor = await db.execute("PRAGMA foreign_key_check")
+        assert await cursor.fetchall() == []
+        cursor = await db.execute("SELECT count(*) FROM schema_migrations")
+        assert (await cursor.fetchone())[0] == 2
+
+
+@pytest.mark.asyncio
+async def test_legacy_inserts_link_accounts_and_reject_orphan_ids(store):
+    import sqlite3
+
+    await store.init()
+    item_id = await store.enqueue(
+        platform="reddit", account="gardener", kind="post",
+        scheduled_at=time.time(), exact_text="hello",
+    )
+    async with store._connect() as db:
+        cursor = await db.execute(
+            "SELECT q.account_id, a.account FROM queue_items q "
+            "JOIN accounts a ON a.id=q.account_id WHERE q.id=?", (item_id,),
+        )
+        account_id, slug = await cursor.fetchone()
+        assert account_id and slug == "gardener"
+        with pytest.raises(sqlite3.IntegrityError):
+            await db.execute("UPDATE queue_items SET account_id=-1 WHERE id=?", (item_id,))
+        with pytest.raises(sqlite3.IntegrityError):
+            await db.execute("DELETE FROM accounts WHERE id=?", (account_id,))
+
+
+@pytest.mark.asyncio
+async def test_account_id_cannot_reference_a_different_account(store):
+    import sqlite3
+
+    await store.init()
+    for slug in ("first", "second"):
+        await store.upsert_account(platform="reddit", account=slug, username=slug)
+    first, second = await store.list_accounts()
+    assert first["id"] != second["id"]
+    assert (await store.get_account("reddit", "first"))["id"] == first["id"]
+    item_id = await store.enqueue(
+        platform="reddit", account="first", kind="post",
+        scheduled_at=time.time(), exact_text="hello",
+    )
+    async with store._connect() as db:
+        with pytest.raises(sqlite3.IntegrityError, match="account identity mismatch"):
+            await db.execute(
+                "UPDATE queue_items SET account_id=? WHERE id=?", (second["id"], item_id),
+            )
+
+
 @pytest.fixture()
 def store(tmp_path):
     s = Store(tmp_path / "h.db")

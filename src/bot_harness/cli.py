@@ -244,28 +244,19 @@ def cmd_fingerprint(args: argparse.Namespace) -> int:
 
 
 def cmd_register(args: argparse.Namespace) -> int:
-    """Drive an automated registration (browser + handoff at CAPTCHA/2FA)."""
+    """Submit registration to the durable worker."""
     settings = _settings()
 
     async def _run() -> int:
-        from bot_harness.platforms.registration import RegistrationManager
+        from bot_harness.services.accounts import AccountService
 
         store = Store(settings.db_path)
-        await store.init(settings=settings)
-        manager = RegistrationManager(settings, store)
-        job = manager.start(
-            platform=args.platform, account=args.account, username=args.username or None
+        await store.init()
+        result = await AccountService(settings, store).register(
+            args.platform, args.account, args.username
         )
-        print(json.dumps({
-            "platform": job.platform, "account": job.account,
-            "username": job.username, "email": job.email,
-            "note": "password generated and stored encrypted on success",
-        }))
-        finished = await manager.run(job)
-        print(json.dumps({
-            "status": finished.status, "error": finished.error,
-        }))
-        return 0 if finished.status == "done" else 1
+        print(json.dumps(result))
+        return 0
 
     return asyncio.run(_run())
 
@@ -357,6 +348,20 @@ def main() -> None:
         return 0
 
     sub.add_parser("daemon").set_defaults(func=cmd_daemon)
+    sub.add_parser("worker").set_defaults(func=cmd_daemon)
+
+    def cmd_migrate(args: argparse.Namespace) -> int:
+        from bot_harness.storage.maintenance import migrate_database
+
+        settings = _settings()
+        path = Path(args.database) if args.database else settings.db_path
+        result = asyncio.run(migrate_database(path, path.parent / "backups"))
+        print(json.dumps(result, indent=2))
+        return 0
+
+    migration = sub.add_parser("migrate", help="Stop writers first; back up and migrate SQLite")
+    migration.add_argument("--database", default="")
+    migration.set_defaults(func=cmd_migrate)
 
     p = sub.add_parser("behavior")
     bsub = p.add_subparsers(dest="behavior_cmd", required=True)

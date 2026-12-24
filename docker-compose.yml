@@ -16,7 +16,7 @@ services:
       - ./config:/app/config:ro   # per-platform policies (read-only)
     mem_limit: 3g                  # Pi 5 with 4-8 GB: leave headroom for the OS
     cpus: "2.0"                    # Pi 5 has 4 cores; keep two free
-    restart: unless-stopped
+    restart: "no"
     # The harness service is for one-off runs (`docker compose run`); its
     # default command would crash-loop without --goal, so it exits instead.
     command: ["bot-harness", "status"]
@@ -44,9 +44,9 @@ services:
     mem_limit: 3g
     cpus: "2.0"
     restart: unless-stopped
-    command: ["bot-harness", "daemon"]
+    command: ["bot-harness", "worker"]
     healthcheck:
-      test: ["CMD", "python", "-c", "import bot_harness; print(bot_harness.__version__)"]
+      test: ["CMD", "python", "-c", "import time; from pathlib import Path; assert 0 <= time.time()-float(Path('/app/data/worker.heartbeat').read_text()) < 45"]
       interval: 60s
       timeout: 10s
       retries: 3

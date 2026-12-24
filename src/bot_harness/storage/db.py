@@ -12,7 +12,8 @@ import json
 import time
 from typing import Any
 
-import aiosqlite
+from bot_harness.storage.connection import connect
+from bot_harness.storage.migrations import migrate_account_ids, migrate_jobs
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS actions (
@@ -100,24 +101,34 @@ CREATE TABLE IF NOT EXISTS accounts (
     updated_at TEXT,
     UNIQUE (platform, account)
 );
+
+CREATE TABLE IF NOT EXISTS registration_jobs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    platform TEXT NOT NULL,
+    account TEXT NOT NULL,
+    username TEXT NOT NULL,
+    email TEXT NOT NULL,
+    status TEXT NOT NULL,
+    error TEXT,
+    started_at REAL NOT NULL,
+    updated_at REAL NOT NULL,
+    UNIQUE (platform, account)
+);
 """
 
 # Queue item lifecycle: pending -> claimed -> done | failed | skipped.
-QUEUE_STATUSES = {"pending", "claimed", "done", "failed", "skipped"}
+QUEUE_STATUSES = {"pending", "claimed", "done", "failed", "skipped", "outcome_unknown"}
 
 
 class Store:
     def __init__(self, path) -> None:  # noqa: ANN001 - Path or str
         self.path = str(path)
 
-    def _connect(self) -> aiosqlite.Connection:
-        """Open a connection with WAL + busy timeout. Used as an async context
-        manager by aiosqlite itself; PRAGMAs are applied on first use."""
-        db = aiosqlite.connect(self.path)
-        return db
+    def _connect(self):
+        return connect(self.path)
 
     async def init(self, settings=None) -> None:
-        async with aiosqlite.connect(self.path) as db:
+        async with self._connect() as db:
             await db.execute("PRAGMA journal_mode=WAL")
             await db.executescript(SCHEMA)
             if settings is not None:
@@ -133,6 +144,8 @@ class Store:
                 if await cur.fetchone() is None:
                     await db.execute(f"ALTER TABLE queue_items ADD COLUMN {column} {decl}")
             await db.commit()
+            await migrate_account_ids(db)
+            await migrate_jobs(db)
 
     async def _migrate_legacy_accounts(self, settings) -> None:
         """Seed the accounts registry from legacy .env fields, once."""
@@ -347,6 +360,7 @@ class Store:
 
     async def update_queue_item(
         self, item_id: int, *, platform: str, kind: str, scheduled_at: float,
+        account: str = "default",
         exact_text: str | None = None, brief: str | None = None, target: str | None = None,
         recur_every_seconds: float | None = None, recur_until: float | None = None,
     ) -> bool:
@@ -358,11 +372,17 @@ class Store:
                 "UPDATE queue_items SET platform = ?, kind = ?, target = ?,"
                 " scheduled_at = ?, exact_text = ?, brief = ?,"
                 " recur_every_seconds = ?, recur_until = ?, updated_at = ?"
-                " WHERE id = ? AND status = 'pending'",
+                " WHERE id = ? AND status = 'pending' AND platform = ? AND account = ?",
                 (platform, kind, target, scheduled_at, exact_text, brief,
                  recur_every_seconds, recur_until,
-                 time.strftime("%Y-%m-%dT%H:%M:%S"), item_id),
+                 time.strftime("%Y-%m-%dT%H:%M:%S"), item_id, platform, account),
             )
+            if cur.rowcount:
+                await db.execute(
+                    "UPDATE jobs SET due_at=?, updated_at=? WHERE source_key=? "
+                    "AND status='pending'",
+                    (scheduled_at, time.time(), f"queue:{item_id}"),
+                )
             await db.commit()
             return cur.rowcount > 0
 
@@ -424,6 +444,43 @@ class Store:
             )
             await db.commit()
 
+    async def claim_queue_item(self, item_id: int, account_id: int) -> bool:
+        async with self._connect() as db:
+            cursor = await db.execute(
+                "UPDATE queue_items SET status='claimed',attempts=attempts+1 "
+                "WHERE id=? AND account_id=? AND status='pending' AND scheduled_at<=?",
+                (item_id, account_id, time.time()),
+            )
+            await db.commit()
+            return cursor.rowcount > 0
+
+    async def complete_queue_item(self, item: dict) -> None:
+        async with self._connect() as db:
+            await db.execute("BEGIN IMMEDIATE")
+            cursor = await db.execute(
+                "UPDATE queue_items SET status='done',last_error=NULL,claimed_by=NULL,"
+                "updated_at=? WHERE id=? AND status='claimed' RETURNING id",
+                (time.strftime("%Y-%m-%dT%H:%M:%S"), item["id"]),
+            )
+            changed = await cursor.fetchone()
+            every = item.get("recur_every_seconds")
+            if changed and every:
+                next_at = item["scheduled_at"] + every
+                now = time.time()
+                if next_at <= now:
+                    next_at += (int((now - next_at) // every) + 1) * every
+                until = item.get("recur_until")
+                if until is None or next_at <= until:
+                    await db.execute(
+                        "INSERT INTO queue_items(platform,account,kind,target,scheduled_at,"
+                        "exact_text,brief,recur_every_seconds,recur_until,created_at) "
+                        "VALUES (?,?,?,?,?,?,?,?,?,?)",
+                        (item["platform"], item["account"], item["kind"], item.get("target"),
+                         next_at, item.get("exact_text"), item.get("brief"), every, until,
+                         time.strftime("%Y-%m-%dT%H:%M:%S")),
+                    )
+            await db.commit()
+
     async def list_queue(self, *, status: str | None = None, limit: int = 100) -> list[dict]:
         async with self._connect() as db:
             if status:
@@ -455,13 +512,28 @@ class Store:
             for r in rows
         ]
 
-    async def cancel_queue_item(self, item_id: int) -> bool:
+    async def cancel_queue_item(
+        self, item_id: int, *, platform: str | None = None, account: str | None = None,
+    ) -> bool:
         async with self._connect() as db:
-            cur = await db.execute(
-                "UPDATE queue_items SET status = 'skipped', updated_at = ?"
-                " WHERE id = ? AND status = 'pending'",
-                (time.strftime("%Y-%m-%dT%H:%M:%S"), item_id),
-            )
+            if platform is not None and account is not None:
+                cur = await db.execute(
+                    "UPDATE queue_items SET status='skipped',updated_at=? WHERE id=? "
+                    "AND status='pending' AND platform=? AND account=?",
+                    (time.strftime("%Y-%m-%dT%H:%M:%S"), item_id, platform, account),
+                )
+            else:
+                cur = await db.execute(
+                    "UPDATE queue_items SET status = 'skipped', updated_at = ?"
+                    " WHERE id = ? AND status = 'pending'",
+                    (time.strftime("%Y-%m-%dT%H:%M:%S"), item_id),
+                )
+            if cur.rowcount:
+                await db.execute(
+                    "UPDATE jobs SET status='cancelled',cancel_requested=1,updated_at=? "
+                    "WHERE source_key=? AND status='pending'",
+                    (time.time(), f"queue:{item_id}"),
+                )
             await db.commit()
             return cur.rowcount > 0
 
@@ -476,8 +548,12 @@ class Store:
                 "INSERT INTO account_status"
                 " (platform, account, username, metrics, fetched_at, source, error)"
                 " VALUES (?, ?, ?, ?, ?, ?, ?)"
-                " ON CONFLICT(platform, account) DO UPDATE SET username = excluded.username,"
-                " metrics = excluded.metrics, fetched_at = excluded.fetched_at,"
+                " ON CONFLICT(platform, account) DO UPDATE SET "
+                " username = COALESCE(excluded.username, account_status.username),"
+                " metrics = CASE WHEN excluded.error IS NULL THEN excluded.metrics "
+                " ELSE account_status.metrics END,"
+                " fetched_at = CASE WHEN excluded.error IS NULL THEN excluded.fetched_at "
+                " ELSE account_status.fetched_at END,"
                 " source = excluded.source, error = excluded.error",
                 (platform, account, username, json.dumps(metrics), time.time(), source, error),
             )
@@ -517,7 +593,7 @@ class Store:
         async with self._connect() as db:
             cur = await db.execute(
                 "SELECT platform, account, username, email, password_encrypted,"
-                " api_token_encrypted, totp_secret_encrypted, status, created_at, updated_at"
+                " api_token_encrypted, totp_secret_encrypted, status, created_at, updated_at, id"
                 " FROM accounts WHERE platform = ? AND account = ?",
                 (platform, account),
             )
@@ -528,7 +604,7 @@ class Store:
             "platform": row[0], "account": row[1], "username": row[2],
             "email": row[3], "password_encrypted": row[4],
             "api_token_encrypted": row[5], "totp_secret_encrypted": row[6],
-            "status": row[7], "created_at": row[8], "updated_at": row[9],
+            "status": row[7], "created_at": row[8], "updated_at": row[9], "id": row[10],
         }
 
     async def list_accounts(self, platform: str | None = None) -> list[dict]:
@@ -537,14 +613,16 @@ class Store:
             if platform:
                 cur = await db.execute(
                     "SELECT platform, account, username, email, password_encrypted,"
-                    " api_token_encrypted, totp_secret_encrypted, status, created_at, updated_at"
+                    " api_token_encrypted, totp_secret_encrypted, status, created_at, updated_at,"
+                    " id"
                     " FROM accounts WHERE platform = ? ORDER BY account",
                     (platform,),
                 )
             else:
                 cur = await db.execute(
                     "SELECT platform, account, username, email, password_encrypted,"
-                    " api_token_encrypted, totp_secret_encrypted, status, created_at, updated_at"
+                    " api_token_encrypted, totp_secret_encrypted, status, created_at, updated_at,"
+                    " id"
                     " FROM accounts ORDER BY platform, account"
                 )
             rows = await cur.fetchall()
@@ -553,7 +631,7 @@ class Store:
                 "platform": r[0], "account": r[1], "username": r[2],
                 "email": r[3], "password_encrypted": r[4],
                 "api_token_encrypted": r[5], "totp_secret_encrypted": r[6],
-                "status": r[7], "created_at": r[8], "updated_at": r[9],
+                "status": r[7], "created_at": r[8], "updated_at": r[9], "id": r[10],
             }
             for r in rows
         ]
@@ -578,6 +656,56 @@ class Store:
             )
             await db.commit()
             return cur.rowcount > 0
+
+    async def upsert_registration_job(
+        self, *, platform: str, account: str, username: str,
+        email: str, status: str, error: str | None = None,
+        started_at: float | None = None,
+    ) -> None:
+        async with self._connect() as db:
+            await db.execute(
+                "INSERT INTO registration_jobs"
+                " (platform, account, username, email, status, error, started_at, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+                " ON CONFLICT(platform, account) DO UPDATE SET username = excluded.username,"
+                " email = excluded.email, status = excluded.status, error = excluded.error,"
+                " updated_at = excluded.updated_at",
+                (platform, account, username, email, status, error,
+                 started_at or time.time(), time.time()),
+            )
+            await db.commit()
+
+    async def get_registration_job(self, platform: str, account: str) -> dict | None:
+        async with self._connect() as db:
+            cur = await db.execute(
+                "SELECT platform, account, username, email, status, error, started_at, updated_at"
+                " FROM registration_jobs WHERE platform = ? AND account = ?",
+                (platform, account),
+            )
+            row = await cur.fetchone()
+        if not row:
+            return None
+        return {
+            "platform": row[0], "account": row[1], "username": row[2],
+            "email": row[3], "status": row[4], "error": row[5],
+            "started_at": float(row[6]), "updated_at": float(row[7]),
+        }
+
+    async def list_registration_jobs(self) -> list[dict]:
+        async with self._connect() as db:
+            cur = await db.execute(
+                "SELECT platform, account, username, email, status, error, started_at, updated_at"
+                " FROM registration_jobs ORDER BY updated_at DESC"
+            )
+            rows = await cur.fetchall()
+        return [
+            {
+                "platform": r[0], "account": r[1], "username": r[2],
+                "email": r[3], "status": r[4], "error": r[5],
+                "started_at": float(r[6]), "updated_at": float(r[7]),
+            }
+            for r in rows
+        ]
 
     async def list_account_status(self) -> list[dict]:
         async with self._connect() as db:

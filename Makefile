@@ -119,6 +119,12 @@ lint: ## Lint with ruff
 
 check: test lint ## Run tests and lint
 
+migrate: env ## Stop writers, back up SQLite, and apply account/job migrations
+	$(COMPOSE) stop dashboard daemon
+	$(COMPOSE) run --rm --no-deps harness bot-harness migrate
+
+worker: daemon ## Run the durable worker (daemon is a compatibility alias)
+
 clean: ## Stop services and remove the built image (keeps ./data)
 	$(COMPOSE) down --rmi local || true
 

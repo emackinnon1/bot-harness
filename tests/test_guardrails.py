@@ -10,6 +10,7 @@ def guardrails(tmp_path):
         data_dir=tmp_path,
         audit_log_path=tmp_path / "audit.jsonl",
         kill_switch_file=tmp_path / "KILL",
+        paused_file=tmp_path / "PAUSED",
     )
     policy = PlatformPolicy(
         enabled=True,

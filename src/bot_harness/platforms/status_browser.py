@@ -56,21 +56,25 @@ async def _refresh_api_status(settings: Settings, store: Store, row: dict) -> No
         if platform == "bluesky":
             password = decrypt_value(row.get("password_encrypted"), settings.harness_master_key)
             if not password:
-                return
+                raise ValueError("Account password is not configured")
             from bot_harness.platforms.bluesky import BlueskyAdapter
 
             adapter = BlueskyAdapter(row["username"], password)
-            status = await adapter.get_account_status()
-            await adapter.close()
+            try:
+                status = await adapter.get_account_status()
+            finally:
+                await adapter.close()
         else:
             token = decrypt_value(row.get("api_token_encrypted"), settings.harness_master_key)
             if not token:
-                return
+                raise ValueError("Account API token is not configured")
             from bot_harness.platforms.mastodon import MastodonAdapter
 
             adapter = MastodonAdapter(settings.mastodon_base_url, token)
-            status = await adapter.get_account_status()
-            await adapter.close()
+            try:
+                status = await adapter.get_account_status()
+            finally:
+                await adapter.close()
         await store.upsert_account_status(
             platform=platform, account=row["account"], username=status.get("username"),
             metrics=status.get("metrics", {}), source="api", error=status.get("error"),

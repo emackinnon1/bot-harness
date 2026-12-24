@@ -14,6 +14,20 @@ from bot_harness.secrets import (
 from bot_harness.storage.db import Store
 
 
+@pytest.mark.asyncio
+async def test_account_details_redact_secret_errors(client, settings):
+    secret = "never-expose-me"
+    client.post("/api/account/save", data={"platform": "reddit", "account": "private",
+                "username": "user", "password": secret}, headers=AUTH)
+    store = Store(settings.db_path)
+    await store.upsert_account_status(platform="reddit", account="private", username="user",
+                                      metrics={}, source="browser", error=f"Failure: {secret}")
+    account = await store.get_account("reddit", "private")
+    response = client.get(f"/api/accounts/{account['id']}", headers=AUTH)
+    assert response.status_code == 200
+    assert secret not in response.text and "[redacted]" in response.text
+
+
 @pytest.fixture()
 def key():
     return generate_master_key()
@@ -115,7 +129,7 @@ def test_account_save_masks_secrets(client, settings):
         "email": "you+reddit-gardener@gmail.com", "password": "hunter2",
     }, headers=AUTH)
     assert resp.status_code == 200
-    registry = client.get("/api/status").json()["registry"]
+    registry = client.get("/api/status", headers=AUTH).json()["registry"]
     assert len(registry) == 1
     assert registry[0]["has_password"] is True
     assert "password_encrypted" not in registry[0]

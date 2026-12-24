@@ -65,13 +65,12 @@ def test_register_status_and_handoff(client):
         headers=AUTH,
     )
     assert resp.status_code == 200
-    # The stubbed runner completes immediately; any terminal state is fine.
-    assert resp.json()["status"] in ("pending", "running", "done")
-    # Handoff signal works for a known job.
+    assert resp.json()["status"] == "pending"
+    # Only an awaiting-input job can accept a handoff, not a pending job.
     resp = client.post("/api/register/handoff-done", data={
         "platform": "reddit", "account": "gardener",
     }, headers=AUTH)
-    assert resp.status_code == 200
+    assert resp.status_code == 404
     # Unknown job -> 404.
     assert client.post("/api/register/handoff-done", data={
         "platform": "reddit", "account": "nope",
@@ -81,3 +80,30 @@ def test_register_status_and_handoff(client):
 def test_register_modal_rendered(client):
     html = client.get("/").text
     assert "register-modal" in html and "create-account-btn" in html
+
+
+@pytest.mark.asyncio
+async def test_registration_job_store_roundtrip(tmp_path):
+    from bot_harness.storage.db import Store
+
+    store = Store(tmp_path / "h.db")
+    await store.init()
+    await store.upsert_registration_job(
+        platform="reddit", account="gardener", username="gardener_reddit",
+        email="you+reddit-gardener@gmail.com", status="failed",
+        error="browser launch failed", started_at=123.0,
+    )
+    row = await store.get_registration_job("reddit", "gardener")
+    assert row["status"] == "failed"
+    assert row["error"] == "browser launch failed"
+    jobs = await store.list_registration_jobs()
+    assert jobs[0]["account"] == "gardener"
+
+
+def test_auto_refresh_pauses_while_typing_or_modal_open(client):
+    html = client.get("/").text
+    # The unconditional meta refresh must be gone (it wiped form input).
+    assert 'http-equiv="refresh"' not in html
+    script = client.get("/static/accounts.js").text
+    assert "if(!$('#editor').open)renderDetail()" in script
+    assert "location.reload" not in script

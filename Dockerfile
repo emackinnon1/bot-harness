@@ -30,18 +30,12 @@ COPY pyproject.toml README.md ./
 RUN pip install --upgrade pip && pip install .
 RUN patchright install chromium
 
-# Chromium system libraries. `--with-deps` is avoided: it runs apt-get, which
-# fails in environments where a proxy intercepts Debian's signed metadata
-# (GPG "invalid signature"). Install the deps best-effort instead; if apt is
-# healthy they land normally. Fallback: install Debian's chromium package and
-# set BROWSER_EXECUTABLE_PATH=/usr/bin/chromium.
-RUN apt-get update || true; \
-    apt-get install -y --no-install-recommends --allow-unauthenticated \
+RUN apt-get update && apt-get install -y --no-install-recommends \
         libglib2.0-0 libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 \
         libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 \
         libasound2 libpango-1.0-0 libcairo2 libatspi2.0-0 libx11-6 libxcb1 \
-        libxext6 libxi6 libxtst6 || true; \
-    rm -rf /var/lib/apt/lists/*
+        libxext6 libxi6 libxtst6 \
+    && rm -rf /var/lib/apt/lists/*
 
 COPY src ./src
 RUN pip install --no-deps --force-reinstall .

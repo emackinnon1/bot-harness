@@ -20,7 +20,7 @@ from pathlib import Path
 
 from bot_harness.ai.client import AIClient
 from bot_harness.browser.driver import BrowserDriver
-from bot_harness.config import Settings
+from bot_harness.config import Settings, load_platform_policy
 from bot_harness.email.provisioning import provision_email, suggest_username
 from bot_harness.guardrails.policy import Guardrails
 from bot_harness.secrets import encrypt_value, random_password
@@ -54,6 +54,7 @@ class RegistrationJob:
     status: str = "pending"  # pending | running | awaiting_handoff | done | failed
     error: str | None = None
     started_at: float = field(default_factory=time.time)
+    worker_job_id: int | None = None
 
 
 class RegistrationManager:
@@ -78,6 +79,17 @@ class RegistrationManager:
         self.jobs[f"{platform}/{account}"] = job
         self._handoff_events[f"{platform}/{account}"] = asyncio.Event()
         return job
+
+    async def persist(self, job: RegistrationJob) -> None:
+        await self.store.upsert_registration_job(
+            platform=job.platform,
+            account=job.account,
+            username=job.username,
+            email=job.email,
+            status=job.status,
+            error=job.error,
+            started_at=job.started_at,
+        )
 
     def get(self, platform: str, account: str) -> RegistrationJob | None:
         return self.jobs.get(f"{platform}/{account}")
@@ -116,14 +128,35 @@ class RegistrationManager:
             if not any(marker in text for marker in HANDOFF_MARKERS):
                 return result
             job.status = "awaiting_handoff"
+            await self.persist(job)
             log.info("registration %s/%s awaiting manual handoff", job.platform, job.account)
             try:
-                await asyncio.wait_for(event.wait(), timeout=600)
+                if job.worker_job_id is not None:
+                    from bot_harness.storage.jobs import JobRepository
+
+                    jobs = JobRepository(self.store.path)
+                    await jobs.awaiting_input(job.worker_job_id)
+                    deadline = time.time() + 600
+                    while time.time() < deadline:
+                        state = await jobs.get(job.worker_job_id)
+                        if state["cancel_requested"]:
+                            raise RuntimeError("Registration cancelled")
+                        if state["input_received"]:
+                            await jobs.resume(job.worker_job_id)
+                            break
+                        await asyncio.sleep(2)
+                    else:
+                        raise TimeoutError
+                else:
+                    await asyncio.wait_for(event.wait(), timeout=600)
             except TimeoutError:
                 job.error = "handoff timed out after 10 minutes"
-                return result
-            event.clear()
+                await self.persist(job)
+                raise TimeoutError(job.error) from None
+            if event is not None:
+                event.clear()
             job.status = "running"
+            await self.persist(job)
             log.info("registration %s/%s resuming after handoff", job.platform, job.account)
             result = await run_agent_loop(
                 page=page, ai=ai, guardrails=guardrails,
@@ -135,6 +168,7 @@ class RegistrationManager:
     async def run(self, job: RegistrationJob) -> RegistrationJob:
         """Drive registration for one job. Returns the finished job."""
         job.status = "running"
+        await self.persist(job)
         driver = BrowserDriver(self.settings)
         try:
             page = await driver.launch(job.platform, job.account)
@@ -146,36 +180,43 @@ class RegistrationManager:
 
             ai = AIClient(self.settings)
             try:
-                from bot_harness.config import load_platform_policy
-
                 policy = load_platform_policy(Path("config"), job.platform)
+                policy.enabled = True
+                policy.dry_run = False
                 guardrails = Guardrails(
                     settings=self.settings, policy=policy,
                     platform=job.platform, account=job.account, store=self.store,
+                    allow_live=True,
                 )
                 result = await self._run_with_handoff(page, ai, guardrails, job)
             finally:
                 await ai.close()
 
-            if not result.completed:
+            if not result.completed or job.error:
                 job.status = "failed"
-                job.error = result.reason
+                job.error = job.error or result.reason
+                await self.persist(job)
                 return job
 
-            # Persist credentials encrypted; verify via status refresh later.
             await self.store.upsert_account(
                 platform=job.platform, account=job.account, username=job.username,
                 email=job.email,
                 password_encrypted=encrypt_value(job.password, self.settings.harness_master_key),
-                status="active",
+                status="needs_relogin",
             )
-            job.status = "done"
+            job.status = "needs_verification"
+            job.error = "Registration flow completed; signed-in identity must be verified manually"
+            await self.persist(job)
             log.info("registration complete for %s/%s", job.platform, job.account)
             return job
         except Exception as exc:  # noqa: BLE001 - wizard must report, not crash
             job.status = "failed"
             job.error = str(exc)
+            await self.persist(job)
             log.exception("registration failed for %s/%s", job.platform, job.account)
             return job
         finally:
             await driver.close()
+
+        
+

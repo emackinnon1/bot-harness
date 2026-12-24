@@ -42,12 +42,18 @@ class Guardrails:
     # and duplicate detection survive restarts and are shared across processes
     # (daemon + one-off CLI runs). In-memory state remains as a fast path.
     store: Any | None = None  # bot_harness.storage.db.Store
+    allow_live: bool = False  # explicit opt-in for account registration workflows
+    force_dry_run: bool = False
     _recent_actions: deque[float] = field(default_factory=deque)
     _seen_hashes: set[str] = field(default_factory=set)
     _session_actions: int = 0
 
     @property
     def dry_run(self) -> bool:
+        if self.force_dry_run:
+            return True
+        if self.allow_live:
+            return False
         # Dashboard override wins over both the policy file and the env default.
         override = self.settings.dry_run_override_file
         if override.exists():
@@ -72,6 +78,8 @@ class Guardrails:
         """Decide whether an action may proceed. Pure logic — no side effects."""
         if self.kill_switch_active():
             return Decision(False, "kill switch active")
+        if self.settings.paused_file.exists():
+            return Decision(False, "worker paused")
         if not self.policy.enabled:
             return Decision(False, f"{self.platform} adapter disabled in policy")
         if self._session_actions >= self.policy.max_actions_per_session:

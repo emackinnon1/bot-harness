@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Bot Harness Dashboard</title>
+  <link rel="stylesheet" href="/static/accounts.css">
+  <script src="/static/accounts.js" defer></script>
+</head>
+<body data-account-id="{{ account_id or '' }}">
+  <header><a href="/">Bot Harness</a><span id="connection">Not connected</span>
+    <button id="logout" type="button" hidden>Sign out</button></header>
+  <main>
+    <section id="login-panel">
+      <h1>Sign in</h1>
+      <form id="login-form"><label>Dashboard token
+        <input type="password" name="token" autocomplete="off" required></label>
+        <button type="submit">Sign in</button></form>
+    </section>
+    <p id="notice" role="status" aria-live="polite"></p>
+    <section id="workspace" hidden>
+      <div class="heading"><h1 id="title">Accounts</h1>
+        <div><button id="add-account-btn" type="button">Add existing account</button>
+          <button id="create-account-btn" type="button">Create new account</button></div></div>
+      <div id="overview">
+        <label>Search accounts <input id="search" type="search"></label>
+        <div class="table-scroll"><table><thead><tr><th>Account</th><th>Platform</th>
+          <th>Status</th><th>Queued</th><th>Next run</th></tr></thead>
+          <tbody id="account-list"></tbody></table></div>
+      </div>
+      <section id="detail" hidden>
+        <nav id="tabs" aria-label="Account views">
+          {% for tab in ['Overview', 'Queue', 'Behaviors', 'Activity', 'Settings'] %}
+          <button type="button" data-tab="{{ tab|lower }}">{{ tab }}</button>
+          {% endfor %}
+        </nav>
+        <div class="toolbar"><button type="button" id="add-queue-btn">Add queue item</button>
+          <button type="button" id="add-behavior-btn">Add behavior</button>
+          <button type="button" id="refresh-status">Refresh status</button></div>
+        <div id="account-content"></div>
+      </section>
+      <details><summary>Worker controls</summary><div class="toolbar">
+        <button type="button" data-control="pause">Pause all</button>
+        <button type="button" data-control="resume">Resume all</button>
+        <button type="button" data-control="kill">Stop all</button>
+      </div></details>
+    </section>
+  </main>
+  <dialog id="editor"><form id="editor-form"><h2 id="editor-title"></h2>
+    <div id="fields"></div><p id="editor-error" class="issue" role="alert"></p>
+    <footer><button type="button" id="close-editor">Cancel</button>
+      <button type="submit">Save</button></footer></form></dialog>
+  <dialog id="register-modal"><form id="register-form"><h2>Create new account</h2>
+    <label>Platform <select name="platform">{% for platform in platforms %}
+      <option>{{ platform }}</option>{% endfor %}</select></label>
+    <label>Account slug <input name="account" required></label>
+    <label>Username <input name="username"></label>
+    <p id="register-error" class="issue" role="alert"></p>
+    <footer><button type="button" id="close-register">Cancel</button>
+      <button type="submit">Start registration</button></footer></form></dialog>
+</body>
+</html>

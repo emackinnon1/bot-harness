@@ -1,3 +1,50 @@
+# Account-Centered Operations
+
+The dashboard at `http://127.0.0.1:8080` now starts with an account overview.
+Sign in using `DASHBOARD_TOKEN`; the token is not embedded in HTML. Private reads
+and mutations require authentication. Browser sessions use a one-hour HttpOnly,
+SameSite cookie and CSRF checks. Bearer authentication remains available for
+scripts; query-string tokens are retained only for legacy compatibility.
+
+Select an account for its queue, behaviors, activity, snapshots, and durable jobs.
+Forms inherit the selected account. Polling updates the view without reloading
+the page or replacing open forms. Failed refreshes retain the last successful
+metrics and show their age and expandable error details.
+
+`bot-harness worker` (also `bot-harness daemon`) owns browser/API execution.
+Dashboard and CLI registration submit encrypted credentials and a durable job
+transactionally; restarting the dashboard does not lose pending work. Jobs are
+claimed atomically with renewable leases and account exclusivity. Interrupted or
+expired mutations become `outcome_unknown` and are not automatically replayed.
+Queue edits and cancellations update pending jobs; successful recurrence creation
+is transactional and skips missed intervals rather than bursting catch-up posts.
+Worker and CLI browser sessions share exclusive profile locks.
+
+Registration remains best-effort: planner completion is not proof of a verified
+account. It leaves the account in `needs_relogin` and the job unverified until
+the signed-in identity is checked manually. The dashboard handoff signal is
+durable, but interactive access to the worker browser is not configured by this
+change; do not treat the signal button as completing a CAPTCHA or login.
+
+Before upgrading an existing database, stop all writers, including host CLI runs:
+
+```sh
+docker compose stop dashboard daemon
+uv run bot-harness migrate --database data/harness.db
+```
+
+The command creates a SQLite-consistent private backup under `data/backups`,
+applies migrations, checks integrity and foreign keys, and compares all existing
+columns and rows, including encrypted credentials. Unmatched legacy records are
+attached to disabled placeholder accounts, never silently assigned to default.
+On validation failure the command restores the backup. Keep both the backup and
+the existing encryption master key. After success, restart updated services with
+`make up`; `make migrate` provides the container equivalent.
+
+Account-ID columns and legacy string APIs remain transitional. Full table
+constraint rebuilds, account-scoped behavior names, persona/instance metadata,
+historical JSONL import, and automatic verified registration are follow-up work.
+
 # Bot Harness
 
 Dockerized Python agent that drives local AI models (via an OpenAI-compatible

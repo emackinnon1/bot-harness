@@ -34,7 +34,7 @@ def test_status_is_read_only_and_reports_state(client, settings):
         json.dumps({"ts": "2026-12-20T10:00:00", "platform": "reddit", "action": "scroll",
                     "allowed": True, "reason": "ok", "dry_run": True}) + "\n"
     )
-    resp = client.get("/api/status")
+    resp = client.get("/api/status", headers={"Authorization": "Bearer secret-token"})
     assert resp.status_code == 200
     data = resp.json()
     assert data["kill_switch"] is False and data["paused"] is False
@@ -53,7 +53,7 @@ def test_pause_resume_with_bearer_token(client, settings):
     headers = {"Authorization": "Bearer secret-token"}
     assert client.post("/api/pause", headers=headers).json() == {"paused": True}
     assert settings.paused_file.exists()
-    assert client.get("/api/status").json()["paused"] is True
+    assert client.get("/api/status", headers=headers).json()["paused"] is True
     assert client.post("/api/resume", headers=headers).json() == {"paused": False}
     assert not settings.paused_file.exists()
 
@@ -104,4 +104,50 @@ def test_controls_disabled_without_token(tmp_path):
 def test_index_renders(client):
     resp = client.get("/")
     assert resp.status_code == 200
-    assert "Bot Harness Dashboard" in resp.text and "Recent audit decisions" in resp.text
+    assert "Bot Harness Dashboard" in resp.text and "Accounts" in resp.text
+    assert "secret-token" not in resp.text
+
+
+def test_private_reads_require_authentication(client):
+    for path in ("/api/status", "/api/accounts", "/api/accounts/1", "/accounts/1",
+                 "/api/register/status?platform=reddit&account=x"):
+        assert client.get(path).status_code == 401
+    bootstrap = client.get("/api/session")
+    assert bootstrap.status_code == 200 and bootstrap.json() == {"csrf": ""}
+    assert bootstrap.headers["cache-control"] == "no-store"
+
+
+def test_cookie_session_csrf_and_logout(client):
+    login = client.post("/api/login", data={"token": "secret-token"})
+    assert login.status_code == 200
+    assert "HttpOnly" in login.headers["set-cookie"]
+    assert "SameSite=strict" in login.headers["set-cookie"]
+    assert client.get("/api/accounts").status_code == 200
+    assert client.post("/api/pause").status_code == 403
+    assert client.post("/api/pause", headers={"Authorization": "Bearer wrong"}).status_code == 403
+    headers = {"X-CSRF-Token": login.json()["csrf"]}
+    assert client.post("/api/pause", headers=headers).status_code == 200
+    assert client.post("/api/logout", headers=headers).status_code == 200
+    assert client.get("/api/accounts").status_code == 401
+
+
+def test_login_rate_limit(client):
+    for _ in range(10):
+        assert client.post("/api/login", data={"token": "wrong"}).status_code == 401
+    assert client.post("/api/login", data={"token": "wrong"}).status_code == 429
+
+
+def test_account_detail_is_scoped(client):
+    headers = {"Authorization": "Bearer secret-token"}
+    for account in ("first", "second"):
+        assert client.post("/api/account/save", data={
+            "platform": "reddit", "account": account, "username": account,
+        }, headers=headers).status_code == 200
+        assert client.post("/api/queue", data={
+            "platform": "reddit", "account": account, "kind": "post", "text": account,
+        }, headers=headers).status_code == 200
+    accounts = client.get("/api/accounts", headers=headers).json()
+    detail = client.get(f"/api/accounts/{accounts[0]['id']}", headers=headers).json()
+    assert [item["exact_text"] for item in detail["queue"]] == ["first"]
+    assert "password_encrypted" not in json.dumps(detail)
+    assert client.get("/api/accounts/999", headers=headers).status_code == 404

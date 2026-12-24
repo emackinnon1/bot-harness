@@ -14,6 +14,7 @@ disabled entirely rather than left open.
 
 from __future__ import annotations
 
+import asyncio
 import html
 import json
 import logging
@@ -24,9 +25,12 @@ from pathlib import Path
 
 from fastapi import FastAPI, Form, Header, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
 
 from bot_harness.config import Settings, load_platform_policy
 from bot_harness.guardrails.policy import load_audit_log
+from bot_harness.services.accounts import AccountService
 from bot_harness.storage.db import Store
 
 log = logging.getLogger(__name__)
@@ -54,24 +58,43 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings()
     app = FastAPI(title="Bot Harness Dashboard", docs_url=None, redoc_url=None)
 
-    # Registration jobs run in the dashboard process (it has Xvfb via the
-    # entrypoint). One manager per app instance; jobs are tracked in memory.
-    from bot_harness.platforms.registration import RegistrationManager
+    assets = Path(__file__).parent
+    templates = Jinja2Templates(directory=str(assets / "templates"))
+    app.mount("/static", StaticFiles(directory=str(assets / "static")), name="static")
+    sessions: dict[str, tuple[float, str]] = {}
+    login_attempts: dict[str, list[float]] = {}
+    dashboard_store = Store(settings.db_path)
+    store_init_lock = asyncio.Lock()
+    store_initialized = False
 
-    registration_manager = RegistrationManager(settings, Store(settings.db_path))
+    @app.middleware("http")
+    async def authenticate(request: Request, call_next):
+        protected = (request.url.path.startswith("/api/")
+                     and request.url.path not in {"/api/login", "/api/session"}) \
+            or request.url.path.startswith("/accounts/")
+        if protected:
+            header = request.headers.get("authorization", "")
+            bearer = header.removeprefix("Bearer ") if header.startswith("Bearer ") else ""
+            session = sessions.get(request.cookies.get("bh_session", ""))
+            if session and session[0] <= time.time():
+                session = None
+            token = bearer or request.query_params.get("token", "")
+            if not settings.dashboard_token:
+                return JSONResponse({"detail": "Dashboard token is not configured"}, status_code=403)
+            if not session and not secrets.compare_digest(token, settings.dashboard_token):
+                return JSONResponse({"detail": "Authentication required"}, status_code=401)
+            bearer_valid = bool(bearer) and secrets.compare_digest(bearer, settings.dashboard_token)
+            if session and not bearer_valid and request.method not in {"GET", "HEAD"}:
+                if not secrets.compare_digest(request.headers.get("x-csrf-token", ""), session[1]):
+                    return JSONResponse({"detail": "Invalid CSRF token"}, status_code=403)
+            request.state.dashboard_authenticated = True
+        response = await call_next(request)
+        if protected:
+            response.headers["Cache-Control"] = "no-store"
+        return response
 
     def require_token(authorization: str | None, token: str | None) -> None:
-        if not settings.dashboard_token:
-            raise HTTPException(
-                status_code=403, detail="controls disabled: DASHBOARD_TOKEN not set"
-            )
-        provided = ""
-        if authorization and authorization.startswith("Bearer "):
-            provided = authorization.removeprefix("Bearer ").strip()
-        elif token:
-            provided = token.strip()
-        if not secrets.compare_digest(provided, settings.dashboard_token):
-            raise HTTPException(status_code=401, detail="invalid dashboard token")
+        pass
 
     def _touch(path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -80,6 +103,104 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:
         return {"status": "ok"}
+
+    @app.post("/api/login")
+    async def login(request: Request, token: str = Form(...)):
+        now = time.time()
+        host = request.client.host if request.client else "unknown"
+        for key in list(login_attempts):
+            login_attempts[key] = [stamp for stamp in login_attempts[key] if now - stamp < 60]
+            if not login_attempts[key]:
+                del login_attempts[key]
+        attempts = login_attempts.setdefault(host, [])
+        if len(attempts) >= 10 or len(login_attempts) > 1000:
+            raise HTTPException(status_code=429, detail="Too many attempts; try again in one minute")
+        attempts.append(now)
+        for key in list(sessions):
+            if sessions[key][0] <= now:
+                del sessions[key]
+        if not settings.dashboard_token or not secrets.compare_digest(token, settings.dashboard_token):
+            raise HTTPException(status_code=401, detail="Invalid dashboard token")
+        session_id, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+        sessions[session_id] = (time.time() + 3600, csrf)
+        response = JSONResponse({"csrf": csrf})
+        response.set_cookie("bh_session", session_id, max_age=3600, httponly=True,
+                            samesite="strict", secure=request.url.scheme == "https")
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @app.get("/api/session")
+    async def session_info(request: Request):
+        session = sessions.get(request.cookies.get("bh_session", ""))
+        response = JSONResponse({"csrf": session[1] if session else ""})
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @app.post("/api/logout")
+    async def logout(request: Request):
+        sessions.pop(request.cookies.get("bh_session", ""), None)
+        response = JSONResponse({"signed_out": True})
+        response.delete_cookie("bh_session")
+        return response
+
+    async def account_service():
+        nonlocal store_initialized
+        if not store_initialized:
+            async with store_init_lock:
+                if not store_initialized:
+                    await dashboard_store.init()
+                    store_initialized = True
+        return AccountService(settings, dashboard_store)
+
+    @app.get("/api/accounts")
+    async def account_overview():
+        return await (await account_service()).overview()
+
+    @app.get("/api/accounts/{account_id}")
+    async def account_detail(account_id: int):
+        try:
+            return await (await account_service()).detail(account_id)
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/api/accounts/{account_id}/disable")
+    async def disable_account(account_id: int):
+        service = await account_service()
+        account = await service.accounts.get(account_id)
+        if not account:
+            raise HTTPException(status_code=404, detail="Account not found")
+        await service.store.set_account_status(account.platform, account.slug, "disabled")
+        return {"disabled": True}
+
+    @app.post("/api/accounts/{account_id}/enable")
+    async def enable_account(account_id: int):
+        service = await account_service()
+        account = await service.accounts.get(account_id)
+        if not account:
+            raise HTTPException(status_code=404, detail="Account not found")
+        if not account.username:
+            raise HTTPException(status_code=409, detail="Configure the account identity first")
+        await service.store.set_account_status(account.platform, account.slug, "active")
+        return {"enabled": True}
+
+    @app.post("/api/accounts/{account_id}/refresh")
+    async def refresh_account(account_id: int):
+        service = await account_service()
+        if not await service.accounts.get(account_id):
+            raise HTTPException(status_code=404, detail="Account not found")
+        return {"job_id": await service.jobs.submit(account_id, "status")}
+
+    @app.post("/api/jobs/{job_id}/cancel")
+    async def cancel_job(job_id: int):
+        if not await (await account_service()).jobs.cancel(job_id):
+            raise HTTPException(status_code=409, detail="Job cannot be cancelled in this state")
+        return {"cancelled": True}
+
+    @app.post("/api/jobs/{job_id}/handoff")
+    async def handoff_job(job_id: int):
+        if not await (await account_service()).jobs.handoff(job_id):
+            raise HTTPException(status_code=409, detail="Job is not waiting for input")
+        return {"resumed": True}
 
     @app.get("/api/status")
     async def api_status() -> JSONResponse:
@@ -92,9 +213,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             queue = await store.list_queue(limit=100)
             accounts = await store.list_account_status()
             registry = _mask_accounts(await store.list_accounts())
+            registration_jobs = await store.list_registration_jobs()
         except Exception:  # noqa: BLE001 - dashboard must degrade, not crash
             log.warning("dashboard: could not read store", exc_info=True)
             scheduler, behaviors, queue, accounts, registry = [], [], [], [], []
+            registration_jobs = []
         platforms = []
         for name in PLATFORMS:
             policy = load_platform_policy(CONFIG_DIR, name)
@@ -122,6 +245,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "queue": queue,
             "accounts": accounts,
             "registry": registry,
+            "registration_jobs": registration_jobs,
             "recent_audit": entries[-50:][::-1],
         })
 
@@ -238,6 +362,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.post("/api/queue")
     async def api_queue_add(
         platform: str = Form(...),
+        account: str = Form(default="default"),
         kind: str = Form(...),
         text: str = Form(default=""),
         brief: str = Form(default=""),
@@ -260,7 +385,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         store = Store(settings.db_path)
         await store.init()
         item_id = await store.enqueue(
-            platform=platform, account="default", kind=kind,
+            platform=platform, account=account, kind=kind,
             scheduled_at=when, exact_text=text or None, brief=brief or None,
             target=target or None,
             recur_every_seconds=recur_every_seconds or None,
@@ -272,6 +397,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def api_queue_update(
         item_id: int = Form(...),
         platform: str = Form(...),
+        account: str = Form(default="default"),
         kind: str = Form(...),
         text: str = Form(default=""),
         brief: str = Form(default=""),
@@ -294,7 +420,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         store = Store(settings.db_path)
         await store.init()
         ok = await store.update_queue_item(
-            item_id, platform=platform, kind=kind, scheduled_at=when,
+            item_id, platform=platform, account=account, kind=kind, scheduled_at=when,
             exact_text=text or None, brief=brief or None, target=target or None,
             recur_every_seconds=recur_every_seconds or None,
             recur_until=recur_until or None,
@@ -306,13 +432,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.post("/api/queue/cancel")
     async def api_queue_cancel(
         item_id: int = Form(...),
+        platform: str = Form(default=""),
+        account: str = Form(default=""),
         authorization: str | None = Header(default=None),
         query_token: str | None = Query(default=None, alias="token"),
     ):
         require_token(authorization, query_token)
         store = Store(settings.db_path)
         await store.init()
-        ok = await store.cancel_queue_item(item_id)
+        ok = await store.cancel_queue_item(
+            item_id, platform=platform or None, account=account or None
+        )
         if not ok:
             raise HTTPException(status_code=404, detail="no pending item with that id")
         return {"id": item_id, "cancelled": True}
@@ -351,6 +481,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             totp_secret_encrypted=encrypt_value(totp_secret, key) if totp_secret else (
                 existing.get("totp_secret_encrypted") if existing else None
             ),
+            status=existing["status"] if existing else "active",
         )
         return {"platform": platform, "account": account, "saved": True}
 
@@ -402,18 +533,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if platform not in PLATFORMS:
             raise HTTPException(status_code=422, detail=f"unknown platform {platform!r}")
         try:
-            job = registration_manager.start(
-                platform=platform, account=account, username=username or None
-            )
+            return await (await account_service()).register(platform, account, username)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-        import asyncio
-
-        asyncio.create_task(registration_manager.run(job))
-        return {
-            "platform": job.platform, "account": job.account,
-            "username": job.username, "email": job.email, "status": job.status,
-        }
 
     @app.get("/api/register/status")
     async def api_register_status(
@@ -423,14 +545,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         query_token: str | None = Query(default=None, alias="token"),
     ):
         require_token(authorization, query_token)
-        job = registration_manager.get(platform, account)
-        if job is None:
+        store = Store(settings.db_path)
+        await store.init()
+        persisted = await store.get_registration_job(platform, account)
+        if persisted is None:
             raise HTTPException(status_code=404, detail="no such registration job")
-        return {
-            "platform": job.platform, "account": job.account,
-            "username": job.username, "email": job.email,
-            "status": job.status, "error": job.error,
-        }
+        return persisted
 
     @app.post("/api/register/handoff-done")
     async def api_register_handoff(
@@ -440,15 +560,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         query_token: str | None = Query(default=None, alias="token"),
     ):
         require_token(authorization, query_token)
-        if not registration_manager.signal_handoff_done(platform, account):
+        service = await account_service()
+        row = await service.store.get_account(platform, account)
+        jobs = await service.jobs.list_for_account(row["id"]) if row else []
+        job = next((job for job in jobs if job["kind"] == "registration"), None)
+        if not job or not await service.jobs.handoff(job["id"]):
             raise HTTPException(status_code=404, detail="no awaiting job for this account")
         return {"platform": platform, "account": account, "resumed": True}
 
     @app.get("/", response_class=HTMLResponse)
     async def index(request: Request) -> HTMLResponse:
-        status = await api_status()
-        payload = json.loads(status.body.decode())
-        return HTMLResponse(_render(payload))
+        return templates.TemplateResponse(request=request, name="accounts.html",
+                                          context={"account_id": None, "platforms": PLATFORMS})
+
+    @app.get("/accounts/{account_id}", response_class=HTMLResponse)
+    async def account_page(request: Request, account_id: int):
+        return templates.TemplateResponse(request=request, name="accounts.html",
+                                          context={"account_id": account_id, "platforms": PLATFORMS})
 
     return app
 
@@ -518,12 +646,6 @@ def _render(d: dict) -> str:
         for p in d.get("platforms", [])
     )
 
-    sched = "".join(
-        f"<tr><td>{esc(s['platform'])}</td><td>{_fmt_ts(s.get('next_run_at'))}</td>"
-        f"<td>{_fmt_ts(s.get('last_run_at'))}</td></tr>"
-        for s in d.get("scheduler", [])
-    ) or "<tr><td colspan='3'>No scheduled runs yet.</td></tr>"
-
     behaviors = "".join(
         f"<tr><td>{esc(b['name'])}</td><td>{esc(b['platform'])}</td>"
         f"<td>{esc(b['interval_minutes'])}m</td>"
@@ -559,6 +681,14 @@ def _render(d: dict) -> str:
         for a in d.get("accounts", [])
     ) or "<p>No account status yet.</p>"
 
+    registration_rows = "".join(
+        f"<tr><td>{esc(j['platform'])}</td><td>{esc(j['account'])}</td>"
+        f"<td>{esc(j['username'])}</td><td>{esc(j['email'])}</td>"
+        f"<td>{esc(j['status'])}</td><td>{esc(j.get('error') or '')}</td>"
+        f"<td>{_fmt_ts(j.get('updated_at'))}</td></tr>"
+        for j in d.get("registration_jobs", [])
+    ) or "<tr><td colspan='7'>No registration jobs yet.</td></tr>"
+
     registry_rows = "".join(
         f"<tr><td>{esc(a['platform'])}</td><td>{esc(a['account'])}</td>"
         f"<td>{esc(a['username'])}</td><td>{esc(a.get('email') or '-')}</td>"
@@ -585,7 +715,9 @@ def _render(d: dict) -> str:
         "<!doctype html>",
         '<html lang="en"><head><meta charset="utf-8">',
         '<meta name="viewport" content="width=device-width, initial-scale=1">',
-        '<meta http-equiv="refresh" content="30">',
+        # No <meta refresh>: it reloads unconditionally and wipes open
+        # modals / in-progress typing. The JS timer below skips the reload
+        # while a modal is open or a form field has focus.
         "<title>Bot Harness Dashboard</title>",
         "<style>",
         "body { font-family: system-ui, sans-serif; margin: 2rem auto; "
@@ -661,6 +793,13 @@ def _render(d: dict) -> str:
         "}));",
         "function openModal(id) { document.getElementById(id).classList.add('open'); }",
         "function closeModal(id) { document.getElementById(id).classList.remove('open'); }",
+        "// Auto-refresh every 30s, but never while a modal is open or the user",
+        "// is typing in a form field (that would wipe their input).",
+        "setInterval(() => {",
+        "  const modalOpen = document.querySelector('.modal-overlay.open');",
+        "  const typing = ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName);",
+        "  if (!modalOpen && !typing) location.reload();",
+        "}, 30000);",
         "document.querySelectorAll('.modal-overlay').forEach(ov =>",
         "  ov.addEventListener('click', e => { if (e.target === ov) ov.classList.remove('open'); }));",
         "</script>",
@@ -670,6 +809,10 @@ def _render(d: dict) -> str:
         "<tr><th>Platform</th><th>Account</th><th>Username</th><th>Email</th>"
         "<th>Status</th><th>Password/Token/TOTP</th><th></th></tr>"
         f"{registry_rows}</table>",
+        "<h2>Registration jobs</h2><table>"
+        "<tr><th>Platform</th><th>Account</th><th>Username</th><th>Email</th>"
+        "<th>Status</th><th>Error</th><th>Updated</th></tr>"
+        f"{registration_rows}</table>",
         "<h2>Account status</h2><div class='cards'>"
         f"{accounts}</div>",
         "<h2>Behaviors <button type='button' id='add-behavior-btn'>+ Add behavior</button></h2><table>"
@@ -681,8 +824,8 @@ def _render(d: dict) -> str:
         "<th>Status</th><th>Content</th><th>Error</th><th></th></tr>"
         f"{queue}</table>",
         "<h2>Scheduler</h2><table>"
-        "<tr><th>Platform</th><th>Next run</th><th>Last run</th></tr>"
-        f"{sched}</table>",
+        "<tr><th>Platform</th><th>Next run< (paused while a modal is open or "
+        "you're typing). C{sched}</table>",
         "<h2>Recent audit decisions</h2><table>",
         "<tr><th>Time</th><th>Platform</th><th>Action</th><th>Decision</th>"
         "<th>Reason</th><th>Dry-run</th></tr>",
