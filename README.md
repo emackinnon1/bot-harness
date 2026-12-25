@@ -106,6 +106,7 @@ account status, and the accounts registry.
 
 ```bash
 # Set DASHBOARD_TOKEN in .env first — controls are disabled without one.
+openssl rand -hex 32   # copy the output to DASHBOARD_TOKEN in .env
 make up
 open http://127.0.0.1:8080   # localhost only by default; change the port
                              # mapping in docker-compose.yml for LAN access
@@ -124,10 +125,11 @@ forms (add/edit/delete), with the CLI equivalents (`bot-harness behavior`,
 ## Accounts & registration
 
 Credentials live in an encrypted SQLite registry (Fernet, keyed by
-`HARNESS_MASTER_KEY` in `.env`). Generate the key once:
+`HARNESS_MASTER_KEY` in `.env`). This is separate from `DASHBOARD_TOKEN`.
+Generate the key once from the repository directory:
 
 ```bash
-bot-harness secrets init   # writes HARNESS_MASTER_KEY to .env
+docker compose run --rm -v "$PWD/.env:/app/.env" harness bot-harness secrets init
 ```
 
 Losing the master key makes all stored credentials unrecoverable — back it up.
