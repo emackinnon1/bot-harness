@@ -64,3 +64,52 @@ def test_audit_writes_jsonl(guardrails):
     guardrails.audit(decision, "scroll")
     lines = guardrails.settings.audit_log_path.read_text().strip().splitlines()
     assert len(lines) == 1 and '"allowed": true' in lines[0]
+
+
+@pytest.mark.parametrize(("account", "utc_time", "allowed"), [
+    ("east", "2026-12-25T21:16:00+00:00", True),
+    ("west", "2026-12-25T21:16:00+00:00", True),
+    ("london", "2026-12-25T21:16:00+00:00", False),
+    ("unmapped", "2026-12-25T21:16:00+00:00", True),
+    ("east", "2026-12-25T13:59:00+00:00", False),
+    ("east", "2026-12-25T14:00:00+00:00", True),
+    ("east", "2026-12-26T02:00:00+00:00", False),
+    ("east", "2026-07-25T13:00:00+00:00", True),
+    ("east", "2026-07-26T01:00:00+00:00", False),
+])
+def test_posting_window_uses_account_fingerprint_timezone(
+    tmp_path, monkeypatch, account, utc_time, allowed,
+):
+    from datetime import datetime
+
+    instant = datetime.fromisoformat(utc_time)
+
+    class FrozenDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return instant.astimezone(tz) if tz is not None else instant.replace(tzinfo=None)
+
+    config = tmp_path / "config"
+    config.mkdir()
+    (config / "personas.yaml").write_text(
+        "personas:\n"
+        "  east:\n    timezone_id: America/New_York\n"
+        "  west:\n    timezone_id: America/Los_Angeles\n"
+        "  london:\n    timezone_id: Europe/London\n",
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("bot_harness.guardrails.policy.datetime", FrozenDateTime)
+    settings = Settings(
+        data_dir=tmp_path, paused_file=tmp_path / "PAUSED", kill_switch_file=tmp_path / "KILL",
+    )
+    policy = PlatformPolicy(enabled=True, posting_hours_start=9, posting_hours_end=21)
+    guardrails = Guardrails(settings, policy, "reddit", account)
+
+    decision = guardrails.check(action="post")
+
+    assert decision.allowed is allowed
+    if not allowed:
+        assert "outside posting hours" in decision.reason
+        assert settings.persona_for(account).timezone_id in decision.reason
+    assert guardrails.check(action="scroll").allowed

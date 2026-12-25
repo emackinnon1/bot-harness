@@ -219,6 +219,14 @@ The daemon executes due items and behaviors, honoring pause/kill flags,
 guardrails, and daily limits. Failed recurring items are not rescheduled —
 they surface as `failed` for review.
 
+Posting windows use each account's browser-persona `timezone_id`, resolved
+through the same `Settings.persona_for(account)` lookup as browser launch.
+The start hour is inclusive and the end hour exclusive; daylight saving time
+is handled automatically. Worker/container clocks and log timestamps can
+remain in UTC. Blocked-job details show the persona-local time and timezone.
+An unmatched account slug uses the first configured persona (or the built-in
+persona when none are configured), just as its browser fingerprint does.
+
 ## Safety
 
 Automation may violate platform Terms of Service. Guardrails reduce risk but do

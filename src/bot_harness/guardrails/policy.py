@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from bot_harness.config import PlatformPolicy, Settings
 
@@ -47,6 +48,10 @@ class Guardrails:
     _recent_actions: deque[float] = field(default_factory=deque)
     _seen_hashes: set[str] = field(default_factory=set)
     _session_actions: int = 0
+    _posting_timezone: ZoneInfo = field(init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        self._posting_timezone = ZoneInfo(self.settings.persona_for(self.account).timezone_id)
 
     @property
     def dry_run(self) -> bool:
@@ -103,11 +108,15 @@ class Guardrails:
             if digest in self._seen_hashes:
                 return Decision(False, "duplicate content already posted")
 
-        hour = datetime.now().hour
+        local_time = datetime.now(self._posting_timezone)
         if action in MUTATING_ACTIONS and not (
-            self.policy.posting_hours_start <= hour < self.policy.posting_hours_end
+            self.policy.posting_hours_start <= local_time.hour < self.policy.posting_hours_end
         ):
-            return Decision(False, "outside posting hours")
+            return Decision(
+                False, f"outside posting hours ({local_time:%Y-%m-%d %H:%M %Z}; "
+                f"window {self.policy.posting_hours_start:02d}:00-"
+                f"{self.policy.posting_hours_end:02d}:00 in {self._posting_timezone.key})",
+            )
 
         return Decision(True, "ok")
 
