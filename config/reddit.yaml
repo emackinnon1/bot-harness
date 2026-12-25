@@ -1,7 +1,7 @@
 # Reddit (browser). Dry-run by default; log in manually once into the
 # persistent profile first (see README), then enable deliberately.
 enabled: true
-dry_run: true
+dry_run: false
 rate_limits:
   actions_per_hour: 12
   posts_per_day: 2
