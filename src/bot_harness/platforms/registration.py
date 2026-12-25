@@ -37,6 +37,25 @@ SIGNUP_URLS = {
     "mastodon": "",  # instance-specific; set via the wizard
 }
 
+# The wizard runs at most two agent-loop segments (20 + 10 steps), each
+# recording at most one action. Posting caps sized for routine posting would
+# abort sign-up mid-form, so registration gets this bounded budget instead.
+REGISTRATION_ACTION_BUDGET = 40
+
+
+def _registration_policy(policy):
+    """Force live execution and relax only the volume caps for registration."""
+    policy.enabled = True
+    policy.dry_run = False
+    policy.rate_limits.actions_per_hour = max(
+        policy.rate_limits.actions_per_hour, REGISTRATION_ACTION_BUDGET
+    )
+    policy.max_actions_per_session = max(
+        policy.max_actions_per_session, REGISTRATION_ACTION_BUDGET
+    )
+    return policy
+
+
 # Phrases that indicate a CAPTCHA / 2FA handoff point in an observation.
 HANDOFF_MARKERS = (
     "verify you are human", "i'm not a robot", "captcha",
@@ -180,9 +199,9 @@ class RegistrationManager:
 
             ai = AIClient(self.settings)
             try:
-                policy = load_platform_policy(Path("config"), job.platform)
-                policy.enabled = True
-                policy.dry_run = False
+                policy = _registration_policy(
+                    load_platform_policy(Path("config"), job.platform)
+                )
                 guardrails = Guardrails(
                     settings=self.settings, policy=policy,
                     platform=job.platform, account=job.account, store=self.store,

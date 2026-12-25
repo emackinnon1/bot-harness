@@ -77,6 +77,35 @@ def test_register_status_and_handoff(client):
     }, headers=AUTH).status_code == 404
 
 
+def test_registration_policy_relaxes_volume_caps(tmp_path):
+    from bot_harness.config import PlatformPolicy, RateLimits
+    from bot_harness.guardrails.policy import Guardrails
+    from bot_harness.platforms.registration import _registration_policy
+
+    policy = _registration_policy(PlatformPolicy(
+        enabled=False,
+        dry_run=True,
+        rate_limits=RateLimits(actions_per_hour=12, posts_per_day=2, comments_per_day=5),
+        max_actions_per_session=15,
+    ))
+    assert policy.enabled and not policy.dry_run
+    assert policy.rate_limits.actions_per_hour >= 30
+    assert policy.max_actions_per_session >= 30
+
+    guardrails = Guardrails(
+        settings=Settings(
+            data_dir=tmp_path,
+            kill_switch_file=tmp_path / "KILL",
+            paused_file=tmp_path / "PAUSED",
+            dry_run_override_file=tmp_path / "DRY_RUN_OVERRIDE",
+        ),
+        policy=policy, platform="reddit", account="gardener",
+    )
+    for _ in range(12):
+        guardrails.record(action="click_ref")
+    assert guardrails.check(action="type_ref").allowed
+
+
 def test_register_modal_rendered(client):
     html = client.get("/").text
     assert "register-modal" in html and "create-account-btn" in html
