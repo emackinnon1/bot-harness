@@ -1,6 +1,6 @@
 # Reddit (browser). Dry-run by default; log in manually once into the
 # persistent profile first (see README), then enable deliberately.
-enabled: false
+enabled: true
 dry_run: true
 rate_limits:
   actions_per_hour: 12
