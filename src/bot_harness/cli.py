@@ -50,9 +50,12 @@ async def cmd_run(args: argparse.Namespace) -> int:
         result = await run_agent_loop(
             page=page, ai=ai, guardrails=guardrails, goal=args.goal, max_steps=args.max_steps
         )
+        from bot_harness.core.agent_loop import describe_step
+
         print(json.dumps({
-            "steps": result.steps, "completed": result.completed, "reason": result.reason
-        }))
+            "steps": result.steps, "completed": result.completed, "reason": result.reason,
+            "history": [describe_step(step) for step in result.history],
+        }, indent=2))
         return 0 if result.completed else 1
     finally:
         await ai.close()

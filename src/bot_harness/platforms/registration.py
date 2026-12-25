@@ -214,6 +214,13 @@ class RegistrationManager:
             if not result.completed or job.error:
                 job.status = "failed"
                 job.error = job.error or result.reason
+                if result.history:
+                    from bot_harness.core.agent_loop import describe_step
+
+                    trace = "\n".join(describe_step(step) for step in result.history)
+                    log.info("registration %s/%s failed; step trace:\n%s",
+                             job.platform, job.account, trace)
+                    job.error = f"{job.error}\nStep trace:\n{trace}"
                 await self.persist(job)
                 return job
 
