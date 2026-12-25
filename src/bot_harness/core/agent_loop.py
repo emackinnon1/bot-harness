@@ -1,23 +1,30 @@
 """Agent loop: perceive -> plan -> guardrail check -> act -> verify -> log.
 
 Dry-run mode plans and audits but never acts. The loop stops on `done`,
-on a blocked decision, or when the kill switch appears.
+on a blocked decision, or when the kill switch appears. Screenshot-only
+planning uses visual intent and grounding instead of inventing element refs.
 """
 
 from __future__ import annotations
 
 import logging
+import math
 from dataclasses import dataclass, field
 
 from patchright.async_api import Page
 
 from bot_harness.actions import human
-from bot_harness.ai.client import AIClient, Plan
+from bot_harness.ai.client import AIClient, AIError, Plan
 from bot_harness.guardrails.policy import Guardrails
 from bot_harness.perception.capture import perceive
 from bot_harness.perception.models import Observation
 
 log = logging.getLogger(__name__)
+MIN_GROUNDING_CONFIDENCE = 0.7
+
+
+class ActionError(RuntimeError):
+    pass
 
 
 @dataclass(frozen=True)
@@ -30,6 +37,7 @@ class StepRecord:
     action: str
     ref_id: str | None
     reasoning: str
+    intent: str | None = None
 
 
 @dataclass
@@ -43,6 +51,8 @@ class LoopResult:
 
 def describe_step(step: StepRecord) -> str:
     target = f" ref={step.ref_id}" if step.ref_id else ""
+    if step.intent:
+        target += f" intent={step.intent}"
     reasoning = step.reasoning.strip().replace("\n", " ")
     if len(reasoning) > 120:
         reasoning = reasoning[:117] + "..."
@@ -50,15 +60,39 @@ def describe_step(step: StepRecord) -> str:
     return f"step {step.step}: {step.action}{target} on {step.url}{suffix}"
 
 
-async def _execute(page: Page, plan: Plan, observation: Observation) -> None:
-    if plan.action == "click_ref" and plan.ref_id:
-        el = observation.element_by_ref(plan.ref_id)
-        if el is not None:
-            await human.human_click(page, *el.center)
-    elif plan.action == "type_ref" and plan.ref_id and plan.text:
-        el = observation.element_by_ref(plan.ref_id)
-        if el is not None:
-            await human.human_click(page, *el.center)
+async def _execute(page: Page, plan: Plan, observation: Observation, ai: AIClient) -> None:
+    if plan.action in {"click_ref", "type_ref"}:
+        if plan.action == "type_ref" and not plan.text:
+            raise ActionError("type_ref requires non-empty text")
+        el = observation.element_by_ref(plan.ref_id) if plan.ref_id else None
+        if el is not None and el.width > 0 and el.height > 0:
+            x, y = el.center
+        else:
+            intent = plan.intent or (el.name if el is not None else None)
+            if not intent or not observation.screenshot_b64:
+                raise ActionError("Action requires a valid element reference or visual intent "
+                                  "with a screenshot")
+            try:
+                point = await ai.ground(intent=intent, screenshot_b64=observation.screenshot_b64)
+            except AIError as exc:
+                raise ActionError(f"Visual grounding failed: {exc}") from exc
+            if not math.isfinite(point.confidence) or not (
+                MIN_GROUNDING_CONFIDENCE <= point.confidence <= 1
+            ):
+                raise ActionError(f"Visual grounding confidence {point.confidence} is below "
+                                  f"the required {MIN_GROUNDING_CONFIDENCE}, or invalid")
+            viewport = page.viewport_size
+            if viewport is None or not (
+                math.isfinite(point.x) and math.isfinite(point.y)
+                and 0 <= point.x < viewport["width"] and 0 <= point.y < viewport["height"]
+            ):
+                raise ActionError("Visual grounding coordinates are outside the viewport "
+                                  "or viewport bounds are unavailable")
+            x, y = point.x, point.y
+            log.info("visual grounding intent=%s x=%.1f y=%.1f confidence=%.2f",
+                     intent, x, y, point.confidence)
+        await human.human_click(page, x, y)
+        if plan.action == "type_ref" and plan.text is not None:
             await human.human_type(page, plan.text)
     elif plan.action == "scroll":
         await human.human_scroll(page)
@@ -66,6 +100,8 @@ async def _execute(page: Page, plan: Plan, observation: Observation) -> None:
         await human.human_navigate(page, plan.url)
     elif plan.action == "wait":
         await human.human_wait(page)
+    else:
+        raise ActionError(f"Unsupported or incomplete action {plan.action!r}")
 
 
 async def run_agent_loop(
@@ -85,15 +121,25 @@ async def run_agent_loop(
                 reason += f" (last: {describe_step(last)})"
             return LoopResult(step - 1, False, reason, last_step=last, history=history)
         observation = await perceive(page, ax_tree=guardrails.settings.ax_tree_enabled)
-        plan: Plan = await ai.plan(goal=goal, observation_text=observation.to_text())
+        try:
+            if observation.elements:
+                plan = await ai.plan(goal=goal, observation_text=observation.to_text())
+            else:
+                plan = await ai.plan(goal=goal, observation_text=observation.to_text(),
+                                     screenshot_b64=observation.screenshot_b64)
+        except AIError as exc:
+            reason = f"planning failed at step {step} on {observation.url}: {exc}"
+            log.warning("%s", reason)
+            return LoopResult(step - 1, False, reason, last_step=history[-1] if history else None,
+                              history=history)
         record = StepRecord(
             step=step, url=observation.url, title=observation.title,
-            action=plan.action, ref_id=plan.ref_id, reasoning=plan.reasoning,
+            action=plan.action, ref_id=plan.ref_id, reasoning=plan.reasoning, intent=plan.intent,
         )
         history.append(record)
         log.info(
-            "step %d plan=%s ref=%s reasoning=%s",
-            step, plan.action, plan.ref_id, plan.reasoning,
+            "step %d plan=%s ref=%s intent=%s reasoning=%s",
+            step, plan.action, plan.ref_id, plan.intent, plan.reasoning,
         )
 
         if plan.action == "done":
@@ -117,7 +163,12 @@ async def run_agent_loop(
             log.info("dry-run: would execute %s", plan.action)
             continue
 
-        await _execute(page, plan, observation)
+        try:
+            await _execute(page, plan, observation, ai)
+        except ActionError as exc:
+            reason = f"action failed: {exc} (last: {describe_step(record)})"
+            log.warning("%s", reason)
+            return LoopResult(step - 1, False, reason, last_step=record, history=history)
         guardrails.record(action=plan.action, target=plan.url or plan.ref_id, content=plan.text)
         await human.human_wait(page)
 

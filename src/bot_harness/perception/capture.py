@@ -71,7 +71,7 @@ async def perceive(page: Page, ax_tree: bool = False) -> Observation:
     session, which is exactly the protocol-level access the stealth design
     avoids, so screenshot-only remains the default.
     """
-    png = await page.screenshot(type="png")
+    png = await page.screenshot(type="png", scale="css")
     tree = None
     if ax_tree:
         try:

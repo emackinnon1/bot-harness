@@ -110,7 +110,10 @@ class Daemon:
             adapter = await self._adapter_for(platform, guardrails, account=account)
             attempted = True
             if item["kind"] == "post":
-                result = await adapter.post(text)
+                if item["target"]:
+                    result = await adapter.post_to(text, item["target"])
+                else:
+                    result = await adapter.post(text)
             else:
                 result = await adapter.reply(item["target"] or "", text)
 

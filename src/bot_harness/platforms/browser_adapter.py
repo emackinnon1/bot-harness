@@ -8,10 +8,12 @@ profile. Keeping them thin means all stealth/guardrail logic lives in one place.
 from __future__ import annotations
 
 import logging
+import re
+from urllib.parse import urlsplit
 
 from bot_harness.ai.client import AIClient
 from bot_harness.browser.driver import BrowserDriver
-from bot_harness.core.agent_loop import LoopResult, run_agent_loop
+from bot_harness.core.agent_loop import LoopResult, describe_step, run_agent_loop
 from bot_harness.guardrails.policy import Guardrails
 from bot_harness.platforms.base import PlatformAdapter, PostResult
 
@@ -27,12 +29,25 @@ class BrowserPlatformAdapter(PlatformAdapter):
         self.ai = ai
         self.guardrails = guardrails
 
-    async def _run_goal(self, goal: str) -> LoopResult:
+    async def _run_goal(self, goal: str, *, start_url: str | None = None) -> LoopResult:
         page = await self.driver.launch(self.name, self.guardrails.account)
-        if self.start_url and page.url == "about:blank":
+        destination = start_url or self.start_url
+        if destination and (start_url is not None or page.url == "about:blank"):
             from bot_harness.actions import human
 
-            await human.human_navigate(page, self.start_url)
+            await human.human_navigate(page, destination)
+        if self.name == "reddit" and start_url is not None:
+            current = urlsplit(page.url)
+            if (
+                current.hostname in {"reddit.com", "www.reddit.com", "old.reddit.com",
+                                     "new.reddit.com"}
+                and current.path.rstrip("/") in {"/login", "/account/login"}
+            ):
+                return LoopResult(
+                    0, False, f"Reddit login required for saved browser profile "
+                    f"{self.guardrails.account!r}; sign in to that profile on the worker "
+                    f"machine before retrying. Last page: {page.url}",
+                )
         return await run_agent_loop(
             page=page, ai=self.ai, guardrails=self.guardrails, goal=goal
         )
@@ -47,10 +62,58 @@ class BrowserPlatformAdapter(PlatformAdapter):
         )
         return PostResult(ok=result.completed, error=None if result.completed else result.reason)
 
+    async def close(self) -> None:
+        await self.driver.close()
+
 
 class RedditAdapter(BrowserPlatformAdapter):
     name = "reddit"
     start_url = "https://www.reddit.com/"
+
+    async def post_to(self, text: str, target: str) -> PostResult:
+        match = re.fullmatch(r"(u|r)/([A-Za-z0-9_-]+)", target)
+        if match is None:
+            return PostResult(ok=False, error="Reddit post target must be u/<username> "
+                              "or r/<subreddit>")
+        kind, name = match.groups()
+        if kind == "r" and name.lower() in {"all", "popular"}:
+            return PostResult(ok=False, error=f"{target} is a feed, not a posting destination")
+        route = "user" if kind == "u" else "r"
+        composer = f"https://www.reddit.com/{route}/{name}/submit"
+        goal = (
+            f"Publish exactly one text post to {target} on reddit with this content: {text}\n"
+            f"The destination is {'the user profile' if kind == 'u' else 'the subreddit'} "
+            f"{target}, not r/all or another destination. "
+            "Choose a short appropriate title and use the exact supplied content as the body. "
+            "Do not switch destinations if posting is unavailable. "
+            "If login or human verification is required, do not bypass it. "
+            "After submission, open the new post's permalink and check its destination and body. "
+            "Only report done when the post is visible at that permalink; do not submit twice."
+        )
+        result = await self._run_goal(goal, start_url=composer)
+        if not result.completed:
+            trace = "\n".join(describe_step(step) for step in result.history)
+            error = f"{result.reason}\nStep trace:\n{trace}" if trace else result.reason
+            return PostResult(ok=False, error=error)
+        url = result.last_step.url if result.last_step else ""
+        parsed = urlsplit(url)
+        path = parsed.path.strip("/").split("/")
+        destinations = {(route, name.lower())}
+        if kind == "u":
+            destinations.add(("r", f"u_{name.lower()}"))
+        if (
+            parsed.scheme == "https"
+            and parsed.hostname in {"reddit.com", "www.reddit.com", "old.reddit.com",
+                                    "new.reddit.com"}
+            and len(path) >= 4
+            and (path[0].lower(), path[1].lower()) in destinations
+            and path[2] == "comments"
+            and re.fullmatch(r"[a-z0-9]+", path[3])
+        ):
+            return PostResult(ok=True, url=url)
+        return PostResult(ok=False, error=f"Planner reported done, but could not verify a post "
+                          f"permalink for {target}; last page: {url or '(unavailable)'}. "
+                          "Check the profile before retrying to avoid duplicate posts.")
 
 
 class InstagramAdapter(BrowserPlatformAdapter):

@@ -167,3 +167,84 @@ async def test_active_job_cancellation_records_uncertainty(tmp_path, monkeypatch
     await asyncio.wait_for(task, 3)
     assert (await worker.jobs.get(job_id))["status"] == "outcome_unknown"
     await worker.executor.ai.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("last_path", "expected_status"), [
+    ("user/gobblesprang/comments/abc123/test/", "done"),
+    ("user/gobblesprang/submit", "outcome_unknown"),
+])
+async def test_reddit_queue_passes_profile_target_and_claimed_is_not_done(
+    tmp_path, monkeypatch, last_path, expected_status,
+):
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from bot_harness.config import PlatformPolicy, Settings
+    from bot_harness.core.agent_loop import LoopResult, StepRecord
+    from bot_harness.platforms.browser_adapter import RedditAdapter
+    from bot_harness.worker import Worker
+
+    worker = Worker(Settings(
+        data_dir=tmp_path, dry_run_default=False,
+        audit_log_path=tmp_path / "audit.jsonl", paused_file=tmp_path / "PAUSED",
+        kill_switch_file=tmp_path / "KILL",
+        dry_run_override_file=tmp_path / "DRY_RUN_OVERRIDE",
+    ))
+    await worker.store.init()
+    await worker.store.upsert_account(platform="reddit", account="local", username="gobblesprang")
+    account = await worker.store.get_account("reddit", "local")
+    item_id = await worker.store.enqueue(
+        platform="reddit", account="local", kind="post", target="u/gobblesprang",
+        scheduled_at=time.time() - 1, exact_text="Profile test",
+    )
+    job_id = await worker.jobs.submit(account["id"], "queue", {"item_id": item_id},
+                                      source_key=f"queue:{item_id}")
+    page = SimpleNamespace(url="https://www.reddit.com/r/all/")
+    driver = SimpleNamespace(launch=AsyncMock(return_value=page), close=AsyncMock())
+    started, finish = asyncio.Event(), asyncio.Event()
+    calls = []
+
+    async def loop(**kwargs):
+        calls.append(kwargs)
+        started.set()
+        await finish.wait()
+        return LoopResult(3, True, "planner reported done", last_step=StepRecord(
+            3, f"https://www.reddit.com/{last_path}",
+            "Test", "done", None, "",
+        ))
+
+    async def adapter_for(platform, guardrails, *, account):
+        return RedditAdapter(driver=driver, ai=worker.executor.ai, guardrails=guardrails)
+
+    monkeypatch.setattr("bot_harness.daemon.load_platform_policy", lambda *_: PlatformPolicy(
+        enabled=True, dry_run=False, posting_hours_start=0, posting_hours_end=24,
+    ))
+    monkeypatch.setattr(worker.executor, "_adapter_for", adapter_for)
+    monkeypatch.setattr("bot_harness.platforms.browser_adapter.run_agent_loop", loop)
+    navigate = AsyncMock()
+    monkeypatch.setattr("bot_harness.actions.human.human_navigate", navigate)
+    execution = asyncio.create_task(worker.execute(await worker.jobs.claim(worker.owner)))
+    try:
+        await asyncio.wait_for(started.wait(), 2)
+        assert (await worker.store.list_queue())[0]["status"] == "claimed"
+        assert (await worker.jobs.get(job_id))["status"] == "running"
+        assert "u/gobblesprang" in calls[0]["goal"]
+        navigate.assert_awaited_once_with(
+            page, "https://www.reddit.com/user/gobblesprang/submit",
+        )
+        finish.set()
+        await asyncio.wait_for(execution, 2)
+        item = (await worker.store.list_queue())[0]
+        assert item["status"] == expected_status
+        job = await worker.jobs.get(job_id)
+        assert job["status"] == ("succeeded" if expected_status == "done" else expected_status)
+        if expected_status == "outcome_unknown":
+            assert "could not verify" in item["last_error"]
+            assert job["error"] == item["last_error"]
+        driver.close.assert_awaited_once()
+    finally:
+        execution.cancel()
+        await asyncio.gather(execution, return_exceptions=True)
+        await worker.executor.ai.close()

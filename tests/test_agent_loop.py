@@ -11,13 +11,15 @@ class FakeAI:
     def __init__(self, plans):
         self._plans = list(plans)
 
-    async def plan(self, *, goal, observation_text):
+    async def plan(self, *, goal, observation_text, screenshot_b64=None):
+        self.screenshot_b64 = screenshot_b64
         return self._plans.pop(0)
 
 
 @pytest.fixture()
 def guardrails(tmp_path):
     settings = Settings(
+        dry_run_default=True,
         data_dir=tmp_path,
         audit_log_path=tmp_path / "audit.jsonl",
         kill_switch_file=tmp_path / "KILL",
@@ -81,3 +83,128 @@ async def test_done_result_carries_history(guardrails, monkeypatch):
 
     assert result.completed and result.reason == "planner reported done"
     assert result.last_step.action == "done" and len(result.history) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("confidence", [0.7, 0.9])
+async def test_screenshot_only_loop_grounds_and_types_without_dom(
+    guardrails, monkeypatch, confidence,
+):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from bot_harness.ai.client import Grounding
+
+    observation = Observation("https://example.com/submit", "Create post", "cG5n")
+    monkeypatch.setattr("bot_harness.core.agent_loop.perceive", AsyncMock(return_value=observation))
+    click, type_text = AsyncMock(), AsyncMock()
+    monkeypatch.setattr("bot_harness.core.agent_loop.human.human_click", click)
+    monkeypatch.setattr("bot_harness.core.agent_loop.human.human_type", type_text)
+    monkeypatch.setattr("bot_harness.core.agent_loop.human.human_wait", AsyncMock())
+    guardrails.settings.dry_run_default = False
+    ai = FakeAI([Plan(action="type_ref", intent="the post title field", text="Test title")])
+    ai.ground = AsyncMock(return_value=Grounding(x=240, y=180, confidence=confidence))
+    page = SimpleNamespace(viewport_size={"width": 800, "height": 600})
+
+    result = await run_agent_loop(page=page, ai=ai, guardrails=guardrails,
+                                  goal="Create a post", max_steps=1)
+
+    assert ai.screenshot_b64 == "cG5n"
+    ai.ground.assert_awaited_once_with(intent="the post title field", screenshot_b64="cG5n")
+    click.assert_awaited_once_with(page, 240, 180)
+    type_text.assert_awaited_once_with(page, "Test title")
+    assert result.history[0].intent == "the post title field"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("x", "y", "confidence"), [
+    (240, 180, 0.69), (-1, 180, 0.9), (800, 180, 0.9),
+    (240, 600, 0.9), (float("nan"), 180, 0.9),
+])
+async def test_invalid_visual_grounding_is_reported_without_click(
+    guardrails, monkeypatch, x, y, confidence,
+):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from bot_harness.ai.client import Grounding
+
+    observation = Observation("https://example.com/submit", "Create post", "cG5n")
+    monkeypatch.setattr("bot_harness.core.agent_loop.perceive", AsyncMock(return_value=observation))
+    click = AsyncMock()
+    monkeypatch.setattr("bot_harness.core.agent_loop.human.human_click", click)
+    guardrails.settings.dry_run_default = False
+    ai = FakeAI([Plan(action="click_ref", intent="the Post button")])
+    ai.ground = AsyncMock(return_value=Grounding(x=x, y=y, confidence=confidence))
+    page = SimpleNamespace(viewport_size={"width": 800, "height": 600})
+
+    result = await run_agent_loop(page=page, ai=ai, guardrails=guardrails,
+                                  goal="Create a post", max_steps=1)
+
+    assert not result.completed and "action failed:" in result.reason
+    assert "grounding" in result.reason.lower()
+    click.assert_not_awaited()
+    assert guardrails._session_actions == 0
+
+
+@pytest.mark.asyncio
+async def test_existing_element_action_does_not_need_visual_grounding(guardrails, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from bot_harness.perception.models import ElementRef
+
+    observation = Observation("https://example.com/", "Example", "cG5n",
+                              [ElementRef("e1", "button", "Post", 100, 80, 40, 20)])
+    monkeypatch.setattr("bot_harness.core.agent_loop.perceive", AsyncMock(return_value=observation))
+    click = AsyncMock()
+    monkeypatch.setattr("bot_harness.core.agent_loop.human.human_click", click)
+    monkeypatch.setattr("bot_harness.core.agent_loop.human.human_wait", AsyncMock())
+    guardrails.settings.dry_run_default = False
+    ai = FakeAI([Plan(action="click_ref", ref_id="e1")])
+    ai.ground = AsyncMock()
+    page = SimpleNamespace()
+
+    await run_agent_loop(page=page, ai=ai, guardrails=guardrails, goal="Post", max_steps=1)
+
+    click.assert_awaited_once_with(page, 120, 90)
+    ai.ground.assert_not_awaited()
+    assert ai.screenshot_b64 is None
+
+
+@pytest.mark.asyncio
+async def test_invalid_reference_is_not_silently_recorded_as_executed(guardrails, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    observation = Observation("https://example.com/", "Example", "cG5n")
+    monkeypatch.setattr("bot_harness.core.agent_loop.perceive", AsyncMock(return_value=observation))
+    click = AsyncMock()
+    monkeypatch.setattr("bot_harness.core.agent_loop.human.human_click", click)
+    guardrails.settings.dry_run_default = False
+    ai = FakeAI([Plan(action="click_ref", ref_id="invented")])
+
+    result = await run_agent_loop(page=None, ai=ai, guardrails=guardrails,
+                                  goal="Post", max_steps=1)
+
+    assert "requires a valid element reference or visual intent" in result.reason
+    assert guardrails._session_actions == 0
+    click.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_vision_planning_error_is_visible_in_loop_result(guardrails, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from bot_harness.ai.client import AIError
+
+    observation = Observation("https://example.com/", "Example", "cG5n")
+    monkeypatch.setattr("bot_harness.core.agent_loop.perceive", AsyncMock(return_value=observation))
+    ai = FakeAI([])
+    ai.plan = AsyncMock(side_effect=AIError("Configured model does not accept images"))
+
+    result = await run_agent_loop(page=None, ai=ai, guardrails=guardrails,
+                                  goal="Post", max_steps=1)
+
+    assert not result.completed and result.steps == 0
+    assert "planning failed at step 1" in result.reason
+    assert "does not accept images" in result.reason

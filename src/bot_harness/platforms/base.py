@@ -19,5 +19,8 @@ class PlatformAdapter(ABC):
     @abstractmethod
     async def post(self, text: str) -> PostResult: ...
 
+    async def post_to(self, text: str, target: str) -> PostResult:
+        return PostResult(ok=False, error=f"{self.name} does not support post target {target!r}")
+
     @abstractmethod
     async def reply(self, target_id: str, text: str) -> PostResult: ...

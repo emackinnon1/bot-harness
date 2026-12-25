@@ -87,12 +87,23 @@ class AIClient:
             f"AI call failed after {max_retries + 1} attempts: {last_error}"
         ) from last_error
 
-    async def plan(self, *, goal: str, observation_text: str) -> Plan:
+    async def plan(
+        self, *, goal: str, observation_text: str, screenshot_b64: str | None = None,
+    ) -> Plan:
+        content: str | list[dict[str, Any]] = f"Goal: {goal}\n\nPage:\n{observation_text}"
+        if screenshot_b64:
+            content = [
+                {"type": "text", "text": content},
+                {"type": "image_url", "image_url": {
+                    "url": f"data:image/png;base64,{screenshot_b64}",
+                }},
+            ]
         return await self.chat_json(
-            model=self.settings.planner_model,
+            model=self.settings.grounding_model if screenshot_b64 else self.settings.planner_model,
             messages=[
-                {"role": "system", "content": PLANNER_SYSTEM},
-                {"role": "user", "content": f"Goal: {goal}\n\nPage:\n{observation_text}"},
+                {"role": "system", "content": VISION_PLANNER_SYSTEM if screenshot_b64
+                 else PLANNER_SYSTEM},
+                {"role": "user", "content": content},
             ],
             schema=Plan,
         )
@@ -122,6 +133,7 @@ class Plan(BaseModel):
 
     action: str  # click_ref | type_ref | scroll | navigate | done | wait
     ref_id: str | None = None
+    intent: str | None = None
     text: str | None = None
     url: str | None = None
     reasoning: str = ""
@@ -141,6 +153,19 @@ Reply with JSON only:
 Use click_ref/type_ref with a ref_id from the list. Use done when the goal is achieved.
 Never invent element ids."""
 
+VISION_PLANNER_SYSTEM = """You are a browser agent operating from the attached screenshot.
+Choose exactly ONE next action based on what is actually visible.
+Reply with JSON only:
+{"action": "click_ref"|"type_ref"|"scroll"|"navigate"|"done"|"wait",
+ "intent": "precise visual description of the target control",
+ "text": "...", "url": "...", "reasoning": "..."}
+For click_ref/type_ref, provide intent describing the visible button or field
+and its location; do not invent ref_id values. For type_ref, also provide text.
+Do not wait for element references: screenshots are your source of page controls.
+Use wait only for a visible loading state. Use done only when the goal is visibly achieved.
+Never solve or bypass a CAPTCHA or human verification; stop for manual completion."""
+
 GROUNDING_SYSTEM = """You are a visual grounding model. Given a screenshot and an intent,
 return JSON only: {"x": <pixel x>, "y": <pixel y>, "confidence": 0.0-1.0}
-for the center of the target UI element."""
+for the center of the target UI element in screenshot pixels. Do not guess when
+the target is absent or ambiguous: report confidence below 0.7."""

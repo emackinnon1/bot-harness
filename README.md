@@ -20,6 +20,14 @@ Queue edits and cancellations update pending jobs; successful recurrence creatio
 is transactional and skips missed intervals rather than bursting catch-up posts.
 Worker and CLI browser sessions share exclusive profile locks.
 
+With accessibility capture disabled (the default), browser planning sends the
+screenshot to `GROUNDING_MODEL`, which must support image input. The planner
+describes visible controls; the grounding model supplies click coordinates.
+Grounding requires confidence of at least 0.7 and coordinates inside the viewport.
+Invalid visual actions fail explicitly without being counted as executed.
+This path uses neither DOM control extraction nor CDP accessibility. When
+element references are available, text planning still uses `PLANNER_MODEL`.
+
 Registration remains best-effort: planner completion is not proof of a verified
 account. It leaves the account in `needs_relogin` and the job unverified until
 the signed-in identity is checked manually. The dashboard handoff signal is
@@ -188,6 +196,24 @@ bot-harness queue add --platform bluesky --kind post \
 bot-harness queue add --platform reddit --kind comment \
   --brief "funny reply about tomatoes" --recur-every 6h --recur-until 7d
 ```
+
+For Reddit text posts, set `--target u/<username>` to publish to that user's
+profile, or `--target r/<subreddit>` to publish to a subreddit. The `--account`
+value selects the saved browser profile (account slug), not the destination.
+`r/all` and `r/popular` are feeds, not posting destinations. The worker opens
+the target's composer even if the browser was previously on another page.
+The saved browser profile must be signed in on the worker machine; saved
+registry credentials or a login in your regular desktop browser are not a
+browser session. Composer redirects to Reddit login produce an explicit
+login-required error instead of spending the action budget waiting.
+Targeted posts require planner completion at a matching post permalink;
+unverified outcomes are not automatically retried. Other adapters reject
+unsupported post targets rather than silently ignoring them.
+
+Queue status `claimed` means the worker is executing the item, not that a
+post has been published. Check the account's Jobs table for the durable job's
+status and error. Only `done` marks successful queue completion; inspect the
+destination before retrying an `outcome_unknown` item to avoid duplicates.
 
 The daemon executes due items and behaviors, honoring pause/kill flags,
 guardrails, and daily limits. Failed recurring items are not rescheduled —
