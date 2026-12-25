@@ -33,7 +33,7 @@ INTERVAL ?= 240
 ENABLED ?=
 STATUS ?=
 
-.PHONY: help env build up down restart logs ps status kill pause resume \
+.PHONY: help env build up down rebuild restart logs ps status kill pause resume \
         dry-run run shell test lint check clean image-info daemon daemon-logs \
         queue-add queue-list behavior-add behavior-list
 
@@ -55,6 +55,9 @@ down: ## Stop all services (keeps ./data volumes)
 
 restart: ## Restart the dashboard and daemon services
 	$(COMPOSE) restart dashboard daemon
+
+rebuild: ## Rebuild the dashboard and daemon services
+	$(COMPOSE) up -d --force-recreate dashboard daemon
 
 daemon: env ## Run the daemon in the foreground (behaviors + queue)
 	$(COMPOSE) run --rm harness bot-harness daemon
