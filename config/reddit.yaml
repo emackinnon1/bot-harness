@@ -8,6 +8,6 @@ rate_limits:
   comments_per_day: 5
 allowed_targets: []  # e.g. ["r/technology"] to restrict subreddits
 blocked_terms: []
-posting_hours_start: 9
-posting_hours_end: 21
+posting_hours_start: 0
+posting_hours_end: 24
 max_actions_per_session: 15
