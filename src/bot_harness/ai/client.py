@@ -26,51 +26,6 @@ class AIError(RuntimeError):
     pass
 
 
-def _failure_detail(exc: Exception) -> str:
-    if isinstance(exc, httpx.HTTPStatusError):
-        body = exc.response.text.strip()
-        if len(body) > 1000:
-            body = body[:1000] + " [truncated]"
-        return f"HTTP {exc.response.status_code}: {body or '(empty response body)'}"
-    return f"{type(exc).__name__}: {str(exc) or 'no additional details'}"
-
-
-def _response_output_text(data: Any) -> str:
-    if not isinstance(data, dict):
-        raise AIError("Responses API returned an invalid response object")
-    if data.get("status") != "completed":
-        detail = str(data.get("incomplete_details") or data.get("error") or "")[:1000]
-        raise AIError(f"Responses API status={data.get('status')!r}: {detail}")
-    output = data.get("output")
-    if not isinstance(output, list):
-        raise AIError("Responses API returned an invalid output list")
-    chunks: list[str] = []
-    for item in output:
-        if not isinstance(item, dict):
-            raise AIError("Responses API returned an invalid output item")
-        if item.get("type") != "message":
-            continue
-        if item.get("role") != "assistant":
-            raise AIError("Responses API returned a non-assistant message")
-        content = item.get("content")
-        if not isinstance(content, list):
-            raise AIError("Responses API returned invalid message content")
-        for part in content:
-            if not isinstance(part, dict):
-                raise AIError("Responses API returned an invalid content item")
-            if part.get("type") == "refusal":
-                raise AIError("Responses API model refused grounding")
-            if part.get("type") == "output_text":
-                text = part.get("text")
-                if not isinstance(text, str):
-                    raise AIError("Responses API returned invalid output text")
-                chunks.append(text)
-    text = "".join(chunks)
-    if not text.strip():
-        raise AIError("Responses API returned no answer text; reasoning is not an answer")
-    return text
-
-
 class AIClient:
     def __init__(self, settings: Settings, client: httpx.AsyncClient | None = None) -> None:
         self.settings = settings
@@ -82,6 +37,51 @@ class AIClient:
 
     async def close(self) -> None:
         await self._client.aclose()
+
+    @classmethod
+    def _failure_detail(cls, exc: Exception) -> str:
+        if isinstance(exc, httpx.HTTPStatusError):
+            body = exc.response.text.strip()
+            if len(body) > 1000:
+                body = body[:1000] + " [truncated]"
+            return f"HTTP {exc.response.status_code}: {body or '(empty response body)'}"
+        return f"{type(exc).__name__}: {str(exc) or 'no additional details'}"
+
+    @classmethod
+    def _response_output_text(cls, data: Any) -> str:
+        if not isinstance(data, dict):
+            raise AIError("Responses API returned an invalid response object")
+        if data.get("status") != "completed":
+            detail = str(data.get("incomplete_details") or data.get("error") or "")[:1000]
+            raise AIError(f"Responses API status={data.get('status')!r}: {detail}")
+        output = data.get("output")
+        if not isinstance(output, list):
+            raise AIError("Responses API returned an invalid output list")
+        chunks: list[str] = []
+        for item in output:
+            if not isinstance(item, dict):
+                raise AIError("Responses API returned an invalid output item")
+            if item.get("type") != "message":
+                continue
+            if item.get("role") != "assistant":
+                raise AIError("Responses API returned a non-assistant message")
+            content = item.get("content")
+            if not isinstance(content, list):
+                raise AIError("Responses API returned invalid message content")
+            for part in content:
+                if not isinstance(part, dict):
+                    raise AIError("Responses API returned an invalid content item")
+                if part.get("type") == "refusal":
+                    raise AIError("Responses API model refused grounding")
+                if part.get("type") == "output_text":
+                    text = part.get("text")
+                    if not isinstance(text, str):
+                        raise AIError("Responses API returned invalid output text")
+                    chunks.append(text)
+        text = "".join(chunks)
+        if not text.strip():
+            raise AIError("Responses API returned no answer text; reasoning is not an answer")
+        return text
 
     async def chat_json(
         self,
@@ -131,7 +131,7 @@ class AIClient:
                 httpx.HTTPError, KeyError, IndexError, ValidationError, json.JSONDecodeError
             ) as exc:
                 last_error = exc
-                detail = _failure_detail(exc)
+                detail = self._failure_detail(exc)
                 if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 400:
                     format_index = min(format_index + 1, len(formats) - 1)
                 failure = f"attempt {attempt + 1} ({fmt['type']}): {detail}"
@@ -196,12 +196,12 @@ class AIClient:
             try:
                 response = await self._client.post("/responses", json=payload)
                 response.raise_for_status()
-                return Grounding.model_validate_json(_response_output_text(response.json()))
+                return Grounding.model_validate_json(self._response_output_text(response.json()))
             except (httpx.HTTPError, json.JSONDecodeError, ValidationError, AIError) as exc:
                 last_error = exc
                 if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 400:
                     format_index = min(format_index + 1, len(formats) - 1)
-                failure = f"attempt {attempt + 1} ({fmt['type']}): {_failure_detail(exc)}"
+                failure = f"attempt {attempt + 1} ({fmt['type']}): {self._failure_detail(exc)}"
                 failures.append(failure)
                 log.warning(
                     "AI grounding failed (api=responses, model=%s, reasoning_effort=%s): %s",
