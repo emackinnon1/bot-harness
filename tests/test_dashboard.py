@@ -1,4 +1,6 @@
+import hashlib
 import json
+import re
 
 import pytest
 from fastapi.testclient import TestClient
@@ -106,6 +108,19 @@ def test_index_renders(client):
     assert resp.status_code == 200
     assert "Bot Harness Dashboard" in resp.text and "Accounts" in resp.text
     assert "secret-token" not in resp.text
+
+
+@pytest.mark.parametrize("path", ["/", "/accounts/1"])
+def test_dashboard_assets_are_versioned_by_content(client, path):
+    response = client.get(path, headers={"Authorization": "Bearer secret-token"})
+    assert response.status_code == 200
+    urls = re.findall(r'(?:src|href)="(/static/accounts\.(?:js|css)\?v=[0-9a-f]+)"',
+                      response.text)
+    assert len(urls) == 2
+    for url in urls:
+        asset = client.get(url)
+        assert asset.status_code == 200
+        assert url.split("?v=")[1] == hashlib.sha256(asset.content).hexdigest()[:12]
 
 
 def test_private_reads_require_authentication(client):

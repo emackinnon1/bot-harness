@@ -210,6 +210,10 @@ value selects the saved browser profile (account slug), not the destination.
 The Reddit queue editor includes an optional post title (up to 300 characters),
 separate from the body or AI brief. A supplied title is used verbatim and kept
 on recurring posts; leaving it blank lets the browser agent choose a title.
+The title field appears only for Reddit items with Kind set to `post`. After
+deploying dashboard changes, rebuild the dashboard container, not just restart
+it (`docker compose up -d --build dashboard`). Dashboard asset URLs are
+content-versioned so browsers fetch updated editor code after a deployment.
 `r/all` and `r/popular` are feeds, not posting destinations. The worker opens
 the target's composer even if the browser was previously on another page.
 The saved browser profile must be signed in on the worker machine; saved

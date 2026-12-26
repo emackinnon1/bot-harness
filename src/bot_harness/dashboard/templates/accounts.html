@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Bot Harness Dashboard</title>
-  <link rel="stylesheet" href="/static/accounts.css">
-  <script src="/static/accounts.js" defer></script>
+  <link rel="stylesheet" href="/static/accounts.css?v={{ asset_versions['accounts.css'] }}">
+  <script src="/static/accounts.js?v={{ asset_versions['accounts.js'] }}" defer></script>
 </head>
 <body data-account-id="{{ account_id or '' }}">
   <header><a href="/">Bot Harness</a><span id="connection">Not connected</span>

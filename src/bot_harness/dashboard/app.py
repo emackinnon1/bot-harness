@@ -15,6 +15,7 @@ disabled entirely rather than left open.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import html
 import json
 import logging
@@ -60,6 +61,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     assets = Path(__file__).parent
     templates = Jinja2Templates(directory=str(assets / "templates"))
+    asset_versions = {
+        name: hashlib.sha256((assets / "static" / name).read_bytes()).hexdigest()[:12]
+        for name in ("accounts.js", "accounts.css")
+    }
     app.mount("/static", StaticFiles(directory=str(assets / "static")), name="static")
     sessions: dict[str, tuple[float, str]] = {}
     login_attempts: dict[str, list[float]] = {}
@@ -585,12 +590,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/", response_class=HTMLResponse)
     async def index(request: Request) -> HTMLResponse:
         return templates.TemplateResponse(request=request, name="accounts.html",
-                                          context={"account_id": None, "platforms": PLATFORMS})
+                                          context={"account_id": None, "platforms": PLATFORMS,
+                                                   "asset_versions": asset_versions})
 
     @app.get("/accounts/{account_id}", response_class=HTMLResponse)
     async def account_page(request: Request, account_id: int):
         return templates.TemplateResponse(request=request, name="accounts.html",
-                                          context={"account_id": account_id, "platforms": PLATFORMS})
+                                          context={"account_id": account_id, "platforms": PLATFORMS,
+                                                   "asset_versions": asset_versions})
 
     return app
 
