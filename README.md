@@ -32,6 +32,10 @@ Grounding requires confidence of at least 0.7 and coordinates inside the viewpor
 Invalid visual actions fail explicitly without being counted as executed.
 This path uses neither DOM control extraction nor CDP accessibility. When
 element references are available, text planning still uses `PLANNER_MODEL`.
+AI HTTP failures include the model, each attempted response format, and the
+server's response body (limited to 1,000 characters per attempt) in logs and
+job details. For HTTP 400, inspect that message to distinguish image-input,
+context-length, and structured-output errors rather than increasing retries.
 
 Registration remains best-effort: planner completion is not proof of a verified
 account. It leaves the account in `needs_relogin` and the job unverified until

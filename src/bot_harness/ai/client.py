@@ -65,6 +65,7 @@ class AIClient:
             {"type": "json_object"},
         ]
         last_error: Exception | None = None
+        failures: list[str] = []
         for attempt in range(max_retries + 1):
             fmt = formats[min(attempt, len(formats) - 1)]
             payload = {
@@ -82,9 +83,19 @@ class AIClient:
                 httpx.HTTPError, KeyError, IndexError, ValidationError, json.JSONDecodeError
             ) as exc:
                 last_error = exc
-                log.warning("AI call attempt %d failed: %s", attempt + 1, exc)
+                if isinstance(exc, httpx.HTTPStatusError):
+                    body = exc.response.text.strip()
+                    if len(body) > 1000:
+                        body = body[:1000] + " [truncated]"
+                    detail = f"HTTP {exc.response.status_code}: {body or '(empty response body)'}"
+                else:
+                    detail = str(exc)
+                failure = f"attempt {attempt + 1} ({fmt['type']}): {detail}"
+                failures.append(failure)
+                log.warning("AI call failed (model=%s): %s", model, failure)
         raise AIError(
-            f"AI call failed after {max_retries + 1} attempts: {last_error}"
+            f"AI call failed after {max_retries + 1} attempts (model={model}):\n"
+            + "\n".join(failures)
         ) from last_error
 
     async def plan(
