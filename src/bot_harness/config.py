@@ -95,6 +95,7 @@ class Settings(BaseSettings):
     planner_model: str = "meta/muse-glimmer-1.5"
     grounding_model: str = "meta/muse-glimmer-1.5"
     grounding_reasoning_effort: Literal["low", "medium", "high", "xhigh"] = "low"
+    capture_low_confidence_grounding: bool = False
 
     # Daemon tuning
     daemon_poll_seconds: float = 30.0

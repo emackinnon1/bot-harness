@@ -147,12 +147,13 @@ async def test_repeated_title_typing_is_not_blocked_as_a_duplicate_post(guardrai
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("x", "y", "confidence"), [
-    (240, 180, 0.69), (-1, 180, 0.9), (800, 180, 0.9),
-    (240, 600, 0.9), (float("nan"), 180, 0.9),
+@pytest.mark.parametrize(("x", "y", "confidence", "capture"), [
+    (240, 180, 0.69, False), (240, 180, 0.69, True),
+    (240, 180, float("nan"), True), (-1, 180, 0.9, True),
+    (800, 180, 0.9, False), (240, 600, 0.9, False), (float("nan"), 180, 0.9, False),
 ])
 async def test_invalid_visual_grounding_is_reported_without_click(
-    guardrails, monkeypatch, x, y, confidence,
+    guardrails, monkeypatch, x, y, confidence, capture,
 ):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
@@ -164,6 +165,7 @@ async def test_invalid_visual_grounding_is_reported_without_click(
     click = AsyncMock()
     monkeypatch.setattr("bot_harness.core.agent_loop.human.human_click", click)
     guardrails.settings.dry_run_default = False
+    guardrails.settings.capture_low_confidence_grounding = capture
     ai = FakeAI([Plan(action="click_ref", intent="the Post button")])
     ai.ground = AsyncMock(return_value=Grounding(x=x, y=y, confidence=confidence))
     page = SimpleNamespace(viewport_size={"width": 800, "height": 600})
@@ -175,6 +177,13 @@ async def test_invalid_visual_grounding_is_reported_without_click(
     assert "grounding" in result.reason.lower()
     click.assert_not_awaited()
     assert guardrails._session_actions == 0
+    frame = guardrails.settings.data_dir / "last-low-confidence-grounding.png"
+    if capture and confidence == 0.69:
+        assert frame.read_bytes() == b"png"
+        assert frame.stat().st_mode & 0o777 == 0o600
+        assert str(frame) in result.reason
+    else:
+        assert not frame.exists()
 
 
 @pytest.mark.asyncio

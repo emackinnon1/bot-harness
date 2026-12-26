@@ -9,7 +9,11 @@ from __future__ import annotations
 
 import logging
 import math
+from base64 import b64decode
+from binascii import Error as Base64Error
 from dataclasses import dataclass, field
+from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 from patchright.async_api import Page
 
@@ -60,7 +64,26 @@ def describe_step(step: StepRecord) -> str:
     return f"step {step.step}: {step.action}{target} on {step.url}{suffix}"
 
 
-async def _execute(page: Page, plan: Plan, observation: Observation, ai: AIClient) -> None:
+def _save_grounding_frame(path: Path, screenshot_b64: str) -> str:
+    try:
+        image = b64decode(screenshot_b64, validate=True)
+        with NamedTemporaryFile(dir=path.parent, delete=False) as frame:
+            temporary_path = Path(frame.name)
+            try:
+                frame.write(image)
+                frame.close()
+                temporary_path.replace(path)
+            finally:
+                temporary_path.unlink(missing_ok=True)
+    except (OSError, Base64Error) as exc:
+        return f"; diagnostic screenshot could not be saved: {exc}"
+    return f"; diagnostic screenshot saved locally at {path}"
+
+
+async def _execute(
+    page: Page, plan: Plan, observation: Observation, ai: AIClient,
+    *, grounding_capture: Path | None,
+) -> None:
     if plan.action in {"click_ref", "type_ref"}:
         if plan.action == "type_ref" and not plan.text:
             raise ActionError("type_ref requires non-empty text")
@@ -79,8 +102,13 @@ async def _execute(page: Page, plan: Plan, observation: Observation, ai: AIClien
             if not math.isfinite(point.confidence) or not (
                 MIN_GROUNDING_CONFIDENCE <= point.confidence <= 1
             ):
-                raise ActionError(f"Visual grounding confidence {point.confidence} is below "
-                                  f"the required {MIN_GROUNDING_CONFIDENCE}, or invalid")
+                reason = (f"Visual grounding confidence {point.confidence} is below "
+                          f"the required {MIN_GROUNDING_CONFIDENCE}, or invalid")
+                if grounding_capture is not None and (
+                    0 <= point.confidence < MIN_GROUNDING_CONFIDENCE
+                ):
+                    reason += _save_grounding_frame(grounding_capture, observation.screenshot_b64)
+                raise ActionError(reason)
             viewport = page.viewport_size
             if viewport is None or not (
                 math.isfinite(point.x) and math.isfinite(point.y)
@@ -113,6 +141,10 @@ async def run_agent_loop(
     max_steps: int = 15,
 ) -> LoopResult:
     history: list[StepRecord] = []
+    grounding_capture = (
+        guardrails.settings.data_dir / "last-low-confidence-grounding.png"
+        if guardrails.settings.capture_low_confidence_grounding else None
+    )
     for step in range(1, max_steps + 1):
         if guardrails.kill_switch_active():
             last = history[-1] if history else None
@@ -164,7 +196,7 @@ async def run_agent_loop(
             continue
 
         try:
-            await _execute(page, plan, observation, ai)
+            await _execute(page, plan, observation, ai, grounding_capture=grounding_capture)
         except ActionError as exc:
             reason = f"action failed: {exc} (last: {describe_step(record)})"
             log.warning("%s", reason)

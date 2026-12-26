@@ -38,6 +38,11 @@ answer text, never reasoning output. Incomplete responses, refusals, and
 malformed coordinates fail explicitly. Responses are sent with `store: false`.
 Grounding requires confidence of at least 0.7 and coordinates inside the viewport.
 Invalid visual actions fail explicitly without being counted as executed.
+For diagnosis, set `CAPTURE_LOW_CONFIDENCE_GROUNDING=true` and recreate the daemon.
+Each low-confidence result (score from 0 up to but not including 0.7) replaces
+`data/last-low-confidence-grounding.png` with the exact frame sent to grounding.
+The file is owner-only and is not served by the dashboard. It may show account
+or draft content. Turn the setting off and delete the local file when finished.
 Typing into a form does not count as published content for duplicate detection.
 Duplicate hashes are checked and recorded only for posts, comments, and replies;
 form typing still passes content filtering, rate limits, and posting-hour checks.
