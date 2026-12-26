@@ -105,12 +105,36 @@ Use `make up` to start the stack again.
 
 ## Manual login (browser platforms)
 
-Log in once, interactively, into a persistent profile:
+For a headless worker, run this in the repository on the worker machine:
 
 ```bash
-docker compose run --rm harness bot-harness run --platform reddit \
-  --account default --goal "Log in manually, then stop" --live
+make login PLATFORM=reddit ACCOUNT=gobblesprang
 ```
+
+This builds a separate viewer image and opens the existing saved profile. It
+runs no AI actions and submits no posts. If another session holds the profile
+lock, wait for that session to finish; never delete the lock file.
+
+From another terminal on your Mac, forward the viewer through SSH:
+
+```bash
+ssh -N -o ExitOnForwardFailure=yes -L 6080:127.0.0.1:6080 <user>@<worker-host>
+```
+
+Open `http://localhost:6080/vnc.html`, click Connect, and sign in manually.
+Complete any verification yourself and check the signed-in username. Press
+Enter in the worker's `make login` terminal when finished; this closes the
+browser, saves the profile, and removes the temporary container. Close the
+SSH tunnel too. The viewer has no password and is bound to the worker's
+loopback address; local users can access it while running. Never expose its
+port to the LAN or Internet.
+
+With a desktop on the worker, `uv run bot-harness login --platform reddit
+--account gobblesprang` opens the same profile directly. Use the same profile
+directory and browser executable as the worker; do not move profiles between
+machines. Neither command automatically certifies login success or changes
+the account's status. After confirming login, submit a new queue item; a
+previously failed item is not automatically retried.
 
 Then enable the platform in `config/<platform>.yaml` and use dry-run first:
 

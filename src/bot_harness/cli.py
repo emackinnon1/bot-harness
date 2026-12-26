@@ -7,6 +7,7 @@ import argparse
 import asyncio
 import json
 import logging
+import sys
 import time
 from pathlib import Path
 
@@ -59,6 +60,51 @@ async def cmd_run(args: argparse.Namespace) -> int:
         return 0 if result.completed else 1
     finally:
         await ai.close()
+        await driver.close()
+
+
+async def _wait_for_login_close() -> None:
+    if not sys.stdin.isatty():
+        raise RuntimeError("Manual login requires an interactive terminal; do not use Compose -T")
+    print("Press Enter here when finished to save and close: ", end="", flush=True)
+    loop = asyncio.get_running_loop()
+    ready = loop.create_future()
+    fd = sys.stdin.fileno()
+
+    def entered() -> None:
+        loop.remove_reader(fd)
+        if ready.done():
+            return
+        if sys.stdin.readline():
+            ready.set_result(None)
+        else:
+            ready.set_exception(EOFError("Manual login terminal disconnected"))
+
+    loop.add_reader(fd, entered)
+    try:
+        await ready
+    finally:
+        loop.remove_reader(fd)
+
+
+async def cmd_login(args: argparse.Namespace) -> int:
+    settings = _settings()
+    driver = BrowserDriver(settings)
+    try:
+        page = await driver.launch(args.platform, args.account)
+        from bot_harness.actions import human
+
+        await human.human_navigate(page, {
+            "reddit": "https://www.reddit.com/login/",
+            "instagram": "https://www.instagram.com/accounts/login/",
+            "tiktok": "https://www.tiktok.com/login",
+        }[args.platform])
+        print(f"Manual browser session for {args.platform}/{args.account}.")
+        print("Sign in yourself, complete any verification, and check the signed-in username.")
+        print("No AI actions or posts will run. This command does not certify login success.")
+        await _wait_for_login_close()
+        return 0
+    finally:
         await driver.close()
 
 
@@ -336,6 +382,11 @@ def main() -> None:
 
     sub.add_parser("status").set_defaults(func=cmd_status)
     sub.add_parser("kill").set_defaults(func=cmd_kill)
+
+    login = sub.add_parser("login", help="Open the saved browser profile for manual sign-in")
+    login.add_argument("--platform", choices=["reddit", "instagram", "tiktok"], default="reddit")
+    login.add_argument("--account", required=True, help="Saved profile slug, not post destination")
+    login.set_defaults(func=lambda a: asyncio.run(cmd_login(a)))
 
     def cmd_dashboard(_args: argparse.Namespace) -> int:
         from bot_harness.dashboard.app import run_dashboard

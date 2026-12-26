@@ -35,7 +35,7 @@ STATUS ?=
 
 .PHONY: help env build up down teardown rebuild restart logs ps status kill pause resume \
         dry-run run shell test lint check clean image-info daemon daemon-logs \
-        queue-add queue-list behavior-add behavior-list
+        queue-add queue-list behavior-add behavior-list login
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "\033[36m%-12s\033[0m %s\n", $$1, $$2}'
@@ -116,6 +116,12 @@ run: env ## One-off agent session; set LIVE=1 to act (default is dry-run)
 
 shell: ## Open a shell in a one-off harness container
 	$(COMPOSE) run --rm harness sh
+
+login: env ## Open a temporary manual-login viewer: make login ACCOUNT=gobblesprang
+	$(COMPOSE) build harness
+	$(COMPOSE) build login
+	$(COMPOSE) run --rm --service-ports login bot-harness login \
+		--platform $(PLATFORM) --account "$(ACCOUNT)"
 
 test: ## Run the test suite on the host venv
 	uv run pytest -q

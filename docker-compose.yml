@@ -1,4 +1,17 @@
 services:
+  login:
+    extends:
+      service: harness
+    profiles: ["manual"]
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.login
+    image: bot-harness-login:arm64
+    entrypoint: ["entrypoint.sh", "login-viewer"]
+    command: ["bot-harness", "login", "--platform", "reddit", "--account", "default"]
+    ports:
+      - "127.0.0.1:6080:6080"
+
   harness:
     build:
       context: .
