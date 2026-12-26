@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Literal
 
 import yaml
 from pydantic import BaseModel, Field
@@ -93,6 +94,7 @@ class Settings(BaseSettings):
     ai_api_key: str = "test-token-123"
     planner_model: str = "meta/muse-glimmer-1.5"
     grounding_model: str = "meta/muse-glimmer-1.5"
+    grounding_reasoning_effort: Literal["low", "medium", "high", "xhigh"] = "low"
 
     # Daemon tuning
     daemon_poll_seconds: float = 30.0

@@ -28,6 +28,13 @@ when it is safe to do so.
 With accessibility capture disabled (the default), browser planning sends the
 screenshot to `GROUNDING_MODEL`, which must support image input. The planner
 describes visible controls; the grounding model supplies click coordinates.
+Visual planning still uses `/v1/chat/completions`. Grounding uses
+`/v1/responses` with `reasoning.effort` set per request by
+`GROUNDING_REASONING_EFFORT` (default `low`; also `medium`, `high`, or `xhigh`).
+The server and grounding model must support this API and effort setting.
+Grounding sends the screenshot as `input_image` and validates only completed
+answer text, never reasoning output. Incomplete responses, refusals, and
+malformed coordinates fail explicitly. Responses are sent with `store: false`.
 Grounding requires confidence of at least 0.7 and coordinates inside the viewport.
 Invalid visual actions fail explicitly without being counted as executed.
 Typing into a form does not count as published content for duplicate detection.
@@ -40,9 +47,10 @@ server's response body (limited to 1,000 characters per attempt) in logs and
 job details. For HTTP 400, inspect that message to distinguish image-input,
 context-length, and structured-output errors rather than increasing retries.
 Timeouts and parsing errors retry the same response format. Only HTTP 400
-advances the fallback from `json_schema` to `json_object` to `text`; text
-responses still require valid JSON matching the requested schema. Errors
-include exception types so an empty timeout message is not lost.
+advances the fallback: planning tries `json_schema`, `json_object`, then `text`;
+grounding tries `json_schema`, then `text`. Text responses still require valid
+JSON matching the requested schema. Errors include exception types so an empty
+timeout message is not lost.
 
 Registration remains best-effort: planner completion is not proof of a verified
 account. It leaves the account in `needs_relogin` and the job unverified until

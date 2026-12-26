@@ -3,7 +3,7 @@ import json
 import httpx
 import pytest
 
-from bot_harness.ai.client import AIClient, AIError, Plan
+from bot_harness.ai.client import AIClient, AIError, Grounding, Plan
 from bot_harness.config import Settings
 
 
@@ -64,7 +64,7 @@ async def test_screenshot_plan_uses_vision_model_and_visual_intent():
 
 
 @pytest.mark.asyncio
-async def test_grounding_error_preserves_server_rejections_for_both_formats():
+async def test_chat_json_error_preserves_server_rejections_for_both_formats():
     def handler(request):
         payload = json.loads(request.content)
         fmt = payload["response_format"]["type"]
@@ -76,7 +76,8 @@ async def test_grounding_error_preserves_server_rejections_for_both_formats():
     client = AIClient(Settings(grounding_model="vision-model"), client=mock)
     try:
         with pytest.raises(AIError) as error:
-            await client.ground(intent="Title field", screenshot_b64="cG5n")
+            await client.chat_json(model=client.settings.grounding_model, messages=[],
+                                   schema=Grounding)
         detail = str(error.value)
         assert "Schema rejected: confidence must be required" in detail
         assert "json_object is not supported" in detail
@@ -86,7 +87,7 @@ async def test_grounding_error_preserves_server_rejections_for_both_formats():
 
 
 @pytest.mark.asyncio
-async def test_grounding_error_bounds_large_server_response():
+async def test_chat_json_error_bounds_large_server_response():
     def handler(request):
         return httpx.Response(400, text="Invalid image: " + "x" * 10000)
 
@@ -94,7 +95,8 @@ async def test_grounding_error_bounds_large_server_response():
     client = AIClient(Settings(), client=mock)
     try:
         with pytest.raises(AIError) as error:
-            await client.ground(intent="Title field", screenshot_b64="cG5n")
+            await client.chat_json(model=client.settings.grounding_model, messages=[],
+                                   schema=Grounding)
         detail = str(error.value)
         assert "Invalid image:" in detail and "[truncated]" in detail
         assert len(detail) < 4000
@@ -103,7 +105,7 @@ async def test_grounding_error_bounds_large_server_response():
 
 
 @pytest.mark.asyncio
-async def test_grounding_still_retries_with_json_object_after_schema_rejection():
+async def test_chat_json_retries_with_json_object_after_schema_rejection():
     formats = []
 
     def handler(request):
@@ -118,7 +120,8 @@ async def test_grounding_still_retries_with_json_object_after_schema_rejection()
     mock = httpx.AsyncClient(base_url="http://localhost/v1", transport=httpx.MockTransport(handler))
     client = AIClient(Settings(), client=mock)
     try:
-        point = await client.ground(intent="Title field", screenshot_b64="cG5n")
+        point = await client.chat_json(model=client.settings.grounding_model, messages=[],
+                                      schema=Grounding)
         assert point.x == 120 and point.y == 240 and point.confidence == 0.9
         assert formats == ["json_schema", "json_object"]
     finally:
@@ -126,7 +129,7 @@ async def test_grounding_still_retries_with_json_object_after_schema_rejection()
 
 
 @pytest.mark.asyncio
-async def test_grounding_retries_timeout_without_changing_response_format():
+async def test_chat_json_retries_timeout_without_changing_response_format():
     formats = []
 
     def handler(request):
@@ -144,7 +147,8 @@ async def test_grounding_retries_timeout_without_changing_response_format():
     mock = httpx.AsyncClient(base_url="http://localhost/v1", transport=httpx.MockTransport(handler))
     client = AIClient(Settings(), client=mock)
     try:
-        point = await client.ground(intent="Title field", screenshot_b64="cG5n")
+        point = await client.chat_json(model=client.settings.grounding_model, messages=[],
+                                      schema=Grounding)
         assert point.x == 120 and point.y == 240
         assert formats == ["json_schema", "json_schema"]
     finally:
@@ -152,7 +156,7 @@ async def test_grounding_retries_timeout_without_changing_response_format():
 
 
 @pytest.mark.asyncio
-async def test_grounding_reports_exception_type_for_empty_timeout():
+async def test_chat_json_reports_exception_type_for_empty_timeout():
     def handler(request):
         raise httpx.ReadTimeout("", request=request)
 
@@ -160,7 +164,8 @@ async def test_grounding_reports_exception_type_for_empty_timeout():
     client = AIClient(Settings(), client=mock)
     try:
         with pytest.raises(AIError, match="ReadTimeout"):
-            await client.ground(intent="Title field", screenshot_b64="cG5n")
+            await client.chat_json(model=client.settings.grounding_model, messages=[],
+                                   schema=Grounding)
     finally:
         await client.close()
 
@@ -170,7 +175,7 @@ async def test_grounding_reports_exception_type_for_empty_timeout():
     '{"x": 120, "y": 240, "confidence": 0.9}',
     '{"x": "invalid coordinate", "y": 240, "confidence": 0.9}',
 ])
-async def test_grounding_falls_back_to_text_but_still_validates_coordinates(content):
+async def test_chat_json_falls_back_to_text_but_still_validates_coordinates(content):
     formats = []
 
     def handler(request):
@@ -185,10 +190,162 @@ async def test_grounding_falls_back_to_text_but_still_validates_coordinates(cont
     try:
         if "invalid coordinate" in content:
             with pytest.raises(AIError, match="ValidationError"):
-                await client.ground(intent="Title field", screenshot_b64="cG5n")
+                await client.chat_json(model=client.settings.grounding_model, messages=[],
+                                       schema=Grounding)
         else:
-            point = await client.ground(intent="Title field", screenshot_b64="cG5n")
+            point = await client.chat_json(model=client.settings.grounding_model, messages=[],
+                                          schema=Grounding)
             assert point.x == 120 and point.y == 240 and point.confidence == 0.9
         assert formats == ["json_schema", "json_object", "text"]
+    finally:
+        await client.close()
+
+
+@pytest.fixture()
+def grounding_response():
+    return {
+        "status": "completed",
+        "output": [
+            {"type": "reasoning", "summary": [
+                {"type": "summary_text", "text": '{"x": 999, "y": 999, "confidence": 1}'},
+            ]},
+            {"type": "message", "role": "assistant", "content": [
+                {"type": "output_text", "text": '{"x": 120, "y": 240, "confidence": 0.9}'},
+            ]},
+        ],
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("effort", ["low", "high"])
+async def test_grounding_uses_responses_image_input_and_per_request_reasoning(
+    grounding_response, effort,
+):
+    def handler(request):
+        assert request.url.path == "/v1/responses"
+        payload = json.loads(request.content)
+        assert payload["model"] == "vision-model"
+        assert payload["reasoning"] == {"effort": effort}
+        assert payload["store"] is False
+        assert payload["input"] == [{
+            "role": "user", "content": [
+                {"type": "input_text", "text": "Locate the UI element for: Title field"},
+                {"type": "input_image", "image_url": "data:image/png;base64,cG5n"},
+            ],
+        }]
+        assert "screenshot pixels" in payload["instructions"]
+        fmt = payload["text"]["format"]
+        assert fmt["type"] == "json_schema" and fmt["strict"] is True
+        assert set(fmt["schema"]["required"]) == {"x", "y", "confidence"}
+        assert fmt["schema"]["additionalProperties"] is False
+        assert "messages" not in payload and "response_format" not in payload
+        return httpx.Response(200, json=grounding_response)
+
+    mock = httpx.AsyncClient(base_url="http://localhost/v1", transport=httpx.MockTransport(handler))
+    client = AIClient(Settings(grounding_model="vision-model", grounding_reasoning_effort=effort),
+                      client=mock)
+    try:
+        point = await client.ground(intent="Title field", screenshot_b64="cG5n")
+        assert point == Grounding(x=120, y=240, confidence=0.9)
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_responses_grounding_retries_timeout_without_changing_format(grounding_response):
+    formats = []
+
+    def handler(request):
+        assert request.url.path == "/v1/responses"
+        formats.append(json.loads(request.content)["text"]["format"]["type"])
+        if len(formats) == 1:
+            raise httpx.ReadTimeout("", request=request)
+        return httpx.Response(200, json=grounding_response)
+
+    mock = httpx.AsyncClient(base_url="http://localhost/v1", transport=httpx.MockTransport(handler))
+    client = AIClient(Settings(), client=mock)
+    try:
+        point = await client.ground(intent="Title field", screenshot_b64="cG5n")
+        assert point.x == 120
+        assert formats == ["json_schema", "json_schema"]
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_responses_grounding_falls_back_to_validated_text(grounding_response):
+    formats = []
+
+    def handler(request):
+        assert request.url.path == "/v1/responses"
+        fmt = json.loads(request.content)["text"]["format"]["type"]
+        formats.append(fmt)
+        if fmt == "json_schema":
+            return httpx.Response(400, json={"error": "Unsupported structured output"})
+        return httpx.Response(200, json=grounding_response)
+
+    mock = httpx.AsyncClient(base_url="http://localhost/v1", transport=httpx.MockTransport(handler))
+    client = AIClient(Settings(), client=mock)
+    try:
+        point = await client.ground(intent="Title field", screenshot_b64="cG5n")
+        assert point.x == 120
+        assert formats == ["json_schema", "text"]
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("failure", "expected"), [
+    ("incomplete", "max_output_tokens"),
+    ("refusal", "refused grounding"),
+    ("reasoning-only", "no answer text"),
+    ("bad-json", "ValidationError"),
+    ("bad-coordinate", "ValidationError"),
+    ("non-assistant", "non-assistant message"),
+])
+async def test_responses_grounding_rejects_unusable_answers(grounding_response, failure, expected):
+    if failure == "incomplete":
+        grounding_response["status"] = "incomplete"
+        grounding_response["incomplete_details"] = {"reason": "max_output_tokens"}
+    elif failure == "refusal":
+        grounding_response["output"][1]["content"] = [
+            {"type": "refusal", "refusal": "Cannot locate"},
+        ]
+    elif failure == "reasoning-only":
+        grounding_response["output"].pop()
+    elif failure == "bad-json":
+        grounding_response["output"][1]["content"][0]["text"] = "not JSON"
+    elif failure == "non-assistant":
+        grounding_response["output"][1]["role"] = "user"
+    else:
+        grounding_response["output"][1]["content"][0]["text"] = (
+            '{"x": "invalid coordinate", "y": 240, "confidence": 0.9}'
+        )
+    mock = httpx.AsyncClient(base_url="http://localhost/v1", transport=httpx.MockTransport(
+        lambda request: httpx.Response(200, json=grounding_response),
+    ))
+    client = AIClient(Settings(), client=mock)
+    try:
+        with pytest.raises(AIError, match=expected):
+            await client.ground(intent="Title field", screenshot_b64="cG5n")
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_responses_grounding_preserves_http_error_and_reasoning_context():
+    def handler(request):
+        assert request.url.path == "/v1/responses"
+        return httpx.Response(400, json={"error": "Unsupported reasoning effort low"})
+
+    mock = httpx.AsyncClient(base_url="http://localhost/v1", transport=httpx.MockTransport(handler))
+    client = AIClient(Settings(grounding_model="vision-model"), client=mock)
+    try:
+        with pytest.raises(AIError) as error:
+            await client.ground(intent="Title field", screenshot_b64="cG5n")
+        detail = str(error.value)
+        assert "api=responses" in detail and "model=vision-model" in detail
+        assert "reasoning_effort=low" in detail and "HTTP 400" in detail
+        assert "Unsupported reasoning effort low" in detail and "attempt 3 (text)" in detail
     finally:
         await client.close()
