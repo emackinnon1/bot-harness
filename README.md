@@ -93,6 +93,16 @@ Chromium download fails on the Pi, install Debian's `chromium` package and set
 Useful targets: `make help`, `make test`, `make dry-run`, `make run LIVE=1`,
 `make status`, `make kill`, `make pause` / `make resume`.
 
+To tear down the stack completely, including orphaned project containers:
+
+```bash
+make teardown          # docker compose down --remove-orphans
+```
+
+This stops active jobs and removes the project's containers and networks.
+It preserves images and `./data` (accounts, queued jobs, and browser profiles).
+Use `make up` to start the stack again.
+
 ## Manual login (browser platforms)
 
 Log in once, interactively, into a persistent profile:

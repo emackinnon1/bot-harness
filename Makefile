@@ -33,7 +33,7 @@ INTERVAL ?= 240
 ENABLED ?=
 STATUS ?=
 
-.PHONY: help env build up down rebuild restart logs ps status kill pause resume \
+.PHONY: help env build up down teardown rebuild restart logs ps status kill pause resume \
         dry-run run shell test lint check clean image-info daemon daemon-logs \
         queue-add queue-list behavior-add behavior-list
 
@@ -50,8 +50,11 @@ up: env ## Start the dashboard and daemon services in the background
 	$(COMPOSE) up -d --build dashboard daemon
 	@echo "Dashboard: http://127.0.0.1:8080"
 
-down: ## Stop all services (keeps ./data volumes)
+down: ## Stop and remove service containers and networks (keeps ./data)
 	$(COMPOSE) down
+
+teardown: ## Stop and remove all project containers, including orphans (keeps ./data)
+	$(COMPOSE) down --remove-orphans
 
 restart: ## Restart the dashboard and daemon services
 	$(COMPOSE) restart dashboard daemon
