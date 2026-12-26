@@ -83,6 +83,23 @@ async def test_reddit_untargeted_post_preserves_existing_goal():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("target", ["u/gobblesprang", "r/test", None])
+async def test_reddit_supplied_title_reaches_planner_without_title_generation(target):
+    adapter = RedditAdapter(driver=None, ai=None, guardrails=None)
+    adapter._run_goal = AsyncMock(return_value=LoopResult(1, False, "max steps reached"))
+
+    if target:
+        await adapter.post_to("Exact body", target, title="Exact title")
+    else:
+        await adapter.post("Exact body", title="Exact title")
+
+    goal = adapter._run_goal.call_args.args[0]
+    assert "Use this exact title: Exact title" in goal
+    assert "Exact body" in goal
+    assert "Choose a short appropriate title" not in goal
+
+
+@pytest.mark.asyncio
 async def test_unsupported_post_target_is_not_silently_ignored():
     from bot_harness.platforms.browser_adapter import InstagramAdapter
 

@@ -70,7 +70,16 @@ class RedditAdapter(BrowserPlatformAdapter):
     name = "reddit"
     start_url = "https://www.reddit.com/"
 
-    async def post_to(self, text: str, target: str) -> PostResult:
+    async def post(self, text: str, *, title: str | None = None) -> PostResult:
+        if not title:
+            return await super().post(text)
+        result = await self._run_goal(
+            f"Post this content on reddit: {text}\n"
+            f"Use this exact title: {title}. Do not change the title or body."
+        )
+        return PostResult(ok=result.completed, error=None if result.completed else result.reason)
+
+    async def post_to(self, text: str, target: str, *, title: str | None = None) -> PostResult:
         match = re.fullmatch(r"(u|r)/([A-Za-z0-9_-]+)", target)
         if match is None:
             return PostResult(ok=False, error="Reddit post target must be u/<username> "
@@ -80,11 +89,13 @@ class RedditAdapter(BrowserPlatformAdapter):
             return PostResult(ok=False, error=f"{target} is a feed, not a posting destination")
         route = "user" if kind == "u" else "r"
         composer = f"https://www.reddit.com/{route}/{name}/submit"
+        title_instruction = (f"Use this exact title: {title}. " if title
+                             else "Choose a short appropriate title. ")
         goal = (
             f"Publish exactly one text post to {target} on reddit with this content: {text}\n"
             f"The destination is {'the user profile' if kind == 'u' else 'the subreddit'} "
             f"{target}, not r/all or another destination. "
-            "Choose a short appropriate title and use the exact supplied content as the body. "
+            f"{title_instruction}Use the exact supplied content as the body. "
             "Do not switch destinations if posting is unavailable. "
             "If login or human verification is required, do not bypass it. "
             "After submission, open the new post's permalink and check its destination and body. "

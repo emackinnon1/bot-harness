@@ -151,6 +151,29 @@ async def test_queue_enqueue_claim_done(store):
 
 
 @pytest.mark.asyncio
+async def test_queue_title_migration_preserves_legacy_body_and_is_idempotent(tmp_path):
+    import asyncio
+    import sqlite3
+
+    from bot_harness.storage.db import SCHEMA
+
+    path = tmp_path / "legacy.db"
+    with sqlite3.connect(path) as db:
+        db.executescript(SCHEMA.replace("    title TEXT,\n", ""))
+        db.execute(
+            "INSERT INTO queue_items(platform,account,kind,scheduled_at,exact_text,created_at) "
+            "VALUES ('reddit','one','post',0,'Original body','old')"
+        )
+    store = Store(path)
+    await asyncio.gather(store.init(), Store(path).init())
+    await store.init()
+    item = (await store.list_queue())[0]
+    assert item["exact_text"] == "Original body" and item["title"] is None
+    claimed = (await store.claim_due())[0]
+    assert claimed["exact_text"] == "Original body" and claimed["title"] is None
+
+
+@pytest.mark.asyncio
 async def test_queue_not_due_yet(store):
     await store.init()
     await store.enqueue(

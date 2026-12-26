@@ -24,6 +24,7 @@ from bot_harness.ai.content import generate_content
 from bot_harness.browser.driver import BrowserDriver, ProfileBusy
 from bot_harness.config import Settings, load_platform_policy
 from bot_harness.guardrails.policy import Guardrails
+from bot_harness.platforms.browser_adapter import RedditAdapter
 from bot_harness.platforms.factory import get_adapter
 from bot_harness.scheduler import next_run_delay
 from bot_harness.storage.db import Store
@@ -95,8 +96,10 @@ class Daemon:
                 await self.store.mark_queue_result(item["id"], "failed", "no content")
                 return
 
+            title = item.get("title")
+            content = f"{title}\n{text}" if title else text
             decision = await guardrails.check_async(
-                action=item["kind"], target=item["target"], content=text
+                action=item["kind"], target=item["target"], content=content
             )
             guardrails.audit(decision, item["kind"], queue_id=item["id"])
             if not decision.allowed:
@@ -110,7 +113,14 @@ class Daemon:
             adapter = await self._adapter_for(platform, guardrails, account=account)
             attempted = True
             if item["kind"] == "post":
-                if item["target"]:
+                if title:
+                    if not isinstance(adapter, RedditAdapter):
+                        raise ValueError("Post titles require the Reddit adapter")
+                    if item["target"]:
+                        result = await adapter.post_to(text, item["target"], title=title)
+                    else:
+                        result = await adapter.post(text, title=title)
+                elif item["target"]:
                     result = await adapter.post_to(text, item["target"])
                 else:
                     result = await adapter.post(text)
@@ -118,7 +128,7 @@ class Daemon:
                 result = await adapter.reply(item["target"] or "", text)
 
             if result.ok:
-                guardrails.record(action=item["kind"], target=item["target"], content=text)
+                guardrails.record(action=item["kind"], target=item["target"], content=content)
                 await self.store.record_action(
                     ts=datetime.now().isoformat(timespec="seconds"),
                     platform=platform, account=account, action=item["kind"],
@@ -159,6 +169,7 @@ class Daemon:
             platform=item["platform"], account=item["account"], kind=item["kind"],
             scheduled_at=next_at, exact_text=item.get("exact_text"),
             brief=item.get("brief"), target=item.get("target"),
+            title=item.get("title"),
             recur_every_seconds=every, recur_until=until,
         )
         log.info("queue item %d rescheduled as %d at %s", item["id"], new_id, next_at)

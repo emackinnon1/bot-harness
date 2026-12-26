@@ -94,12 +94,14 @@ async def test_queue_edit_cancel_and_atomic_recurrence(tmp_path):
     jobs = JobRepository(store.path)
     item_id = await store.enqueue(platform="reddit", account="a", kind="post",
                                   scheduled_at=time.time()-1000, exact_text="one",
+                                  title="Original title",
                                   recur_every_seconds=60)
     job_id = await jobs.submit(account["id"], "queue", source_key=f"queue:{item_id}")
     when = time.time()-100
     assert await store.update_queue_item(item_id, platform="reddit", kind="post",
                                          account="a",
                                          scheduled_at=when, exact_text="one",
+                                         title="Updated title",
                                          recur_every_seconds=60)
     assert (await jobs.get(job_id))["due_at"] == when
     assert await store.claim_queue_item(item_id, account["id"])
@@ -108,6 +110,7 @@ async def test_queue_edit_cancel_and_atomic_recurrence(tmp_path):
     await store.complete_queue_item(item)
     rows = await store.list_queue()
     assert len(rows) == 2 and rows[0]["status"] == "done"
+    assert all(row["title"] == "Updated title" for row in rows)
     assert rows[1]["scheduled_at"] > time.time()
     next_id = rows[1]["id"]
     next_job = await jobs.submit(account["id"], "queue", source_key=f"queue:{next_id}")
@@ -198,6 +201,7 @@ async def test_reddit_queue_passes_profile_target_and_claimed_is_not_done(
     item_id = await worker.store.enqueue(
         platform="reddit", account="local", kind="post", target="u/gobblesprang",
         scheduled_at=time.time() - 1, exact_text="Profile test",
+        title="A profile update",
     )
     job_id = await worker.jobs.submit(account["id"], "queue", {"item_id": item_id},
                                       source_key=f"queue:{item_id}")
@@ -231,6 +235,7 @@ async def test_reddit_queue_passes_profile_target_and_claimed_is_not_done(
         assert (await worker.store.list_queue())[0]["status"] == "claimed"
         assert (await worker.jobs.get(job_id))["status"] == "running"
         assert "u/gobblesprang" in calls[0]["goal"]
+        assert "Use this exact title: A profile update" in calls[0]["goal"]
         navigate.assert_awaited_once_with(
             page, "https://www.reddit.com/user/gobblesprang/submit",
         )
@@ -247,4 +252,43 @@ async def test_reddit_queue_passes_profile_target_and_claimed_is_not_done(
     finally:
         execution.cancel()
         await asyncio.gather(execution, return_exceptions=True)
+        await worker.executor.ai.close()
+
+
+@pytest.mark.asyncio
+async def test_reddit_title_is_checked_by_guardrails_before_browser_launch(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from bot_harness.config import PlatformPolicy, Settings
+    from bot_harness.worker import Worker
+
+    worker = Worker(Settings(
+        data_dir=tmp_path, dry_run_default=False, audit_log_path=tmp_path / "audit.jsonl",
+        paused_file=tmp_path / "PAUSED", kill_switch_file=tmp_path / "KILL",
+        dry_run_override_file=tmp_path / "DRY_RUN_OVERRIDE",
+    ))
+    try:
+        await worker.store.init()
+        await worker.store.upsert_account(platform="reddit", account="a", username="a")
+        account = await worker.store.get_account("reddit", "a")
+        item_id = await worker.store.enqueue(
+            platform="reddit", account="a", kind="post", title="A forbidden title",
+            exact_text="Allowed body", target="u/a", scheduled_at=time.time() - 1,
+        )
+        job_id = await worker.jobs.submit(account["id"], "queue", {"item_id": item_id},
+                                          source_key=f"queue:{item_id}")
+        monkeypatch.setattr("bot_harness.daemon.load_platform_policy", lambda *_: PlatformPolicy(
+            enabled=True, dry_run=False, blocked_terms=["forbidden"],
+            posting_hours_start=0, posting_hours_end=24,
+        ))
+        adapter_for = AsyncMock()
+        monkeypatch.setattr(worker.executor, "_adapter_for", adapter_for)
+
+        await worker.execute(await worker.jobs.claim(worker.owner))
+
+        item = (await worker.store.list_queue())[0]
+        assert item["status"] == "skipped" and "blocked term" in item["last_error"]
+        assert (await worker.jobs.get(job_id))["status"] == "failed"
+        adapter_for.assert_not_awaited()
+    finally:
         await worker.executor.ai.close()

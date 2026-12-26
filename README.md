@@ -195,11 +195,16 @@ bot-harness queue add --platform bluesky --kind post \
   --text "Hello world" --in-minutes 60
 bot-harness queue add --platform reddit --kind comment \
   --brief "funny reply about tomatoes" --recur-every 6h --recur-until 7d
+bot-harness queue add --platform reddit --account gardener --kind post \
+  --title "My title" --text "My body" --target u/gardener1
 ```
 
 For Reddit text posts, set `--target u/<username>` to publish to that user's
 profile, or `--target r/<subreddit>` to publish to a subreddit. The `--account`
 value selects the saved browser profile (account slug), not the destination.
+The Reddit queue editor includes an optional post title (up to 300 characters),
+separate from the body or AI brief. A supplied title is used verbatim and kept
+on recurring posts; leaving it blank lets the browser agent choose a title.
 `r/all` and `r/popular` are feeds, not posting destinations. The worker opens
 the target's composer even if the browser was previously on another page.
 The saved browser profile must be signed in on the worker machine; saved

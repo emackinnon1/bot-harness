@@ -49,10 +49,14 @@ function renderDetail() {
       job.status==='awaiting_input' ? node('span','Manual browser access unavailable','muted') :
       ['pending','running'].includes(job.status) ? action('Cancel',async()=>{await api(`/api/jobs/${job.id}/cancel`,{});await refresh();}) : ''
     ])));
-  } else if(tab==='queue') content.append(table(['Kind','Content','Scheduled','Status','Actions'],current.queue.map(item=>[
-    item.kind,item.exact_text||item.brief,date(item.scheduled_at),item.status,
-    item.status==='pending'?queueActions(item):item.last_error?errorDetails(item.last_error):''
-  ])));
+  } else if(tab==='queue') {
+    const reddit=current.account.platform==='reddit';
+    content.append(table(['Kind',...(reddit?['Title']:[]),'Content','Scheduled','Status','Actions'],current.queue.map(item=>[
+      item.kind,...(reddit?[item.title||(item.kind==='post'?'Agent chooses':'')]:[]),
+      item.exact_text||item.brief,date(item.scheduled_at),item.status,
+      item.status==='pending'?queueActions(item):item.last_error?errorDetails(item.last_error):''
+    ])));
+  }
   else if(tab==='behaviors') content.append(table(['Name','Prompt','Interval','Enabled','Actions'],current.behaviors.map(item=>[
     item.name,item.prompt,`${item.interval_minutes} minutes`,item.enabled?'Yes':'No',behaviorActions(item)
   ])));
@@ -93,6 +97,14 @@ function openEditor(kind,item={}) {
     fields.append(field('username','Username',item.username),field('email','Email',item.email),field('password','Password (blank keeps existing)','', 'password'),field('api_token','API token (blank keeps existing)','', 'password'),field('totp_secret','TOTP secret (blank keeps existing)','', 'password'));
   }else if(kind==='behavior') fields.append(field('name','Name',item.name),field('prompt','Prompt / persona',item.prompt,'textarea'),field('start_urls','Start URLs',item.start_urls),field('interval_minutes','Interval (minutes)',item.interval_minutes||240,'number'),field('enabled','Enabled',item.enabled,'checkbox'),field('dry_run','Dry run',item.dry_run??true,'checkbox'));
   else fields.append(field('kind','Kind',item.kind||'post','text',['post','comment','reply']),field('target','Target',item.target),field('content','Text or AI brief',item.exact_text||item.brief,'textarea'),field('use_brief','Generate from brief',!!item.brief,'checkbox'),field('in_minutes','In minutes',0,'number'),field('scheduled_at','Or exact local time',item.scheduled_at?localDate(item.scheduled_at):'','datetime-local'),field('recur_every_seconds','Repeat interval (seconds; 0 = once)',item.recur_every_seconds||0,'number'),field('recur_until','Repeat until',item.recur_until?localDate(item.recur_until):'','datetime-local'));
+  if(kind==='queue'&&current.account.platform==='reddit') {
+    const title=field('title','Post title (blank lets the agent choose)',item.title);
+    const input=title.querySelector('input'), kindInput=fields.querySelector('[name=kind]');
+    input.maxLength=300;
+    const updateTitle=()=>{title.hidden=kindInput.value!=='post';input.disabled=title.hidden;};
+    kindInput.addEventListener('change',updateTitle);updateTitle();
+    fields.insertBefore(title,fields.querySelector('[name=content]').parentElement);
+  }
   if(kind==='behavior'&&item.name) fields.querySelector('[name=name]').readOnly=true;
   $('#editor').showModal();
 }

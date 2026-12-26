@@ -31,7 +31,7 @@ from fastapi.templating import Jinja2Templates
 from bot_harness.config import Settings, load_platform_policy
 from bot_harness.guardrails.policy import load_audit_log
 from bot_harness.services.accounts import AccountService
-from bot_harness.storage.db import Store
+from bot_harness.storage.db import Store, validate_queue_title
 
 log = logging.getLogger(__name__)
 CONFIG_DIR = Path("config")
@@ -365,6 +365,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         account: str = Form(default="default"),
         kind: str = Form(...),
         text: str = Form(default=""),
+        title: str = Form(default=""),
         brief: str = Form(default=""),
         target: str = Form(default=""),
         in_minutes: float = Form(default=0.0),
@@ -381,6 +382,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=422, detail="kind must be post|comment|reply")
         if not text and not brief:
             raise HTTPException(status_code=422, detail="provide text or brief")
+        try:
+            validate_queue_title(platform, kind, title)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         when = scheduled_at if scheduled_at else time.time() + in_minutes * 60
         store = Store(settings.db_path)
         await store.init()
@@ -388,6 +393,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             platform=platform, account=account, kind=kind,
             scheduled_at=when, exact_text=text or None, brief=brief or None,
             target=target or None,
+            title=title,
             recur_every_seconds=recur_every_seconds or None,
             recur_until=recur_until or None,
         )
@@ -395,11 +401,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/api/queue/update")
     async def api_queue_update(
+        request: Request,
         item_id: int = Form(...),
         platform: str = Form(...),
         account: str = Form(default="default"),
         kind: str = Form(...),
         text: str = Form(default=""),
+        title: str = Form(default=""),
         brief: str = Form(default=""),
         target: str = Form(default=""),
         in_minutes: float = Form(default=0.0),
@@ -416,12 +424,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=422, detail="kind must be post|comment|reply")
         if not text and not brief:
             raise HTTPException(status_code=422, detail="provide text or brief")
+        submitted_title = title if "title" in await request.form() else None
+        try:
+            validate_queue_title(platform, kind, submitted_title)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         when = scheduled_at if scheduled_at else time.time() + in_minutes * 60
         store = Store(settings.db_path)
         await store.init()
         ok = await store.update_queue_item(
             item_id, platform=platform, account=account, kind=kind, scheduled_at=when,
             exact_text=text or None, brief=brief or None, target=target or None,
+            title=submitted_title,
             recur_every_seconds=recur_every_seconds or None,
             recur_until=recur_until or None,
         )

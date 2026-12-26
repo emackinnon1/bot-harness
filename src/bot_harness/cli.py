@@ -297,6 +297,7 @@ def cmd_queue(args: argparse.Namespace) -> int:
                 platform=args.platform, account=args.account, kind=args.kind,
                 scheduled_at=when, exact_text=args.text, brief=args.brief,
                 target=args.target, recur_every_seconds=recur_every,
+                title=args.title,
                 recur_until=recur_until,
             )
             print(json.dumps({
@@ -393,8 +394,10 @@ def main() -> None:
     qadd.add_argument("--account", default="default")
     qadd.add_argument("--kind", choices=["post", "comment", "reply"], default="post")
     qadd.add_argument("--text", help="exact text to post verbatim")
+    qadd.add_argument("--title", help="exact Reddit post title (blank lets the agent choose)")
     qadd.add_argument("--brief", help="topic/persona brief; AI generates text at execution")
-    qadd.add_argument("--target", help="target id for comment/reply")
+    qadd.add_argument("--target", help="Reddit post destination (u/name or r/name), "
+                      "or target id for comment/reply")
     qadd.add_argument("--in-minutes", type=float, default=0.0,
                       help="post after N minutes (0 = now)")
     qadd.add_argument("--recur-every", help="recurrence interval, e.g. 6h, 1d, 90m")

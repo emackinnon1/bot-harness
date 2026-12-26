@@ -65,6 +65,7 @@ CREATE TABLE IF NOT EXISTS queue_items (
     scheduled_at REAL NOT NULL,
     status TEXT NOT NULL DEFAULT 'pending',
     exact_text TEXT,
+    title TEXT,
     brief TEXT,
     attempts INTEGER NOT NULL DEFAULT 0,
     last_error TEXT,
@@ -120,6 +121,17 @@ CREATE TABLE IF NOT EXISTS registration_jobs (
 QUEUE_STATUSES = {"pending", "claimed", "done", "failed", "skipped", "outcome_unknown"}
 
 
+def validate_queue_title(platform: str, kind: str, title: str | None) -> str | None:
+    title = title.strip() if title else None
+    if not title:
+        return None
+    if platform != "reddit" or kind != "post":
+        raise ValueError("Post titles are supported only for Reddit posts")
+    if len(title) > 300:
+        raise ValueError("Reddit post title must be at most 300 characters")
+    return title
+
+
 class Store:
     def __init__(self, path) -> None:  # noqa: ANN001 - Path or str
         self.path = str(path)
@@ -133,10 +145,12 @@ class Store:
             await db.executescript(SCHEMA)
             if settings is not None:
                 await self._migrate_legacy_accounts(settings)
-            # Migrations for databases created before recurrence columns existed.
+            # Additive migrations for older queue schemas.
+            await db.execute("BEGIN IMMEDIATE")
             for column, decl in (
                 ("recur_every_seconds", "REAL"),
                 ("recur_until", "REAL"),
+                ("title", "TEXT"),
             ):
                 cur = await db.execute(
                     f"SELECT 1 FROM pragma_table_info('queue_items') WHERE name = '{column}'"
@@ -340,20 +354,22 @@ class Store:
     async def enqueue(
         self, *, platform: str, account: str, kind: str, scheduled_at: float,
         exact_text: str | None = None, brief: str | None = None, target: str | None = None,
+        title: str | None = None,
         recur_every_seconds: float | None = None, recur_until: float | None = None,
     ) -> int:
         if kind not in ("post", "comment", "reply"):
             raise ValueError(f"invalid queue kind: {kind!r}")
         if recur_every_seconds is not None and recur_every_seconds <= 0:
             raise ValueError("recur_every_seconds must be positive")
+        title = validate_queue_title(platform, kind, title)
         async with self._connect() as db:
             cur = await db.execute(
                 "INSERT INTO queue_items"
                 " (platform, account, kind, target, scheduled_at, status, exact_text,"
-                " brief, recur_every_seconds, recur_until, created_at)"
-                " VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?)",
+                " brief, title, recur_every_seconds, recur_until, created_at)"
+                " VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?)",
                 (platform, account, kind, target, scheduled_at, exact_text, brief,
-                 recur_every_seconds, recur_until, time.strftime("%Y-%m-%dT%H:%M:%S")),
+                 title, recur_every_seconds, recur_until, time.strftime("%Y-%m-%dT%H:%M:%S")),
             )
             await db.commit()
             return int(cur.lastrowid)
@@ -362,18 +378,25 @@ class Store:
         self, item_id: int, *, platform: str, kind: str, scheduled_at: float,
         account: str = "default",
         exact_text: str | None = None, brief: str | None = None, target: str | None = None,
+        title: str | None = None,
         recur_every_seconds: float | None = None, recur_until: float | None = None,
     ) -> bool:
-        """Edit a pending item. Returns False if the item is not pending."""
+        """Edit a pending item. Returns False if the item is not pending.
+
+        An omitted title preserves it; an empty string clears it.
+        """
         if kind not in ("post", "comment", "reply"):
             raise ValueError(f"invalid queue kind: {kind!r}")
+        normalized_title = validate_queue_title(platform, kind, title)
         async with self._connect() as db:
             cur = await db.execute(
                 "UPDATE queue_items SET platform = ?, kind = ?, target = ?,"
                 " scheduled_at = ?, exact_text = ?, brief = ?,"
+                " title = CASE WHEN ? IS NULL AND ? = 'post' THEN title ELSE ? END,"
                 " recur_every_seconds = ?, recur_until = ?, updated_at = ?"
                 " WHERE id = ? AND status = 'pending' AND platform = ? AND account = ?",
                 (platform, kind, target, scheduled_at, exact_text, brief,
+                 title, kind, normalized_title,
                  recur_every_seconds, recur_until,
                  time.strftime("%Y-%m-%dT%H:%M:%S"), item_id, platform, account),
             )
@@ -416,7 +439,7 @@ class Store:
             await db.commit()
             cur = await db.execute(
                 "SELECT id, platform, account, kind, target, scheduled_at, exact_text, brief,"
-                " attempts, recur_every_seconds, recur_until"
+                " attempts, recur_every_seconds, recur_until, title"
                 " FROM queue_items WHERE status = 'claimed' AND claimed_by = ?"
                 " ORDER BY scheduled_at LIMIT ?",
                 (token, limit),
@@ -429,6 +452,7 @@ class Store:
                 "brief": r[7], "attempts": int(r[8]),
                 "recur_every_seconds": float(r[9]) if r[9] else None,
                 "recur_until": float(r[10]) if r[10] else None,
+                "title": r[11],
             }
             for r in rows
         ]
@@ -473,10 +497,11 @@ class Store:
                 if until is None or next_at <= until:
                     await db.execute(
                         "INSERT INTO queue_items(platform,account,kind,target,scheduled_at,"
-                        "exact_text,brief,recur_every_seconds,recur_until,created_at) "
-                        "VALUES (?,?,?,?,?,?,?,?,?,?)",
+                        "exact_text,brief,title,recur_every_seconds,recur_until,created_at) "
+                        "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                         (item["platform"], item["account"], item["kind"], item.get("target"),
-                         next_at, item.get("exact_text"), item.get("brief"), every, until,
+                         next_at, item.get("exact_text"), item.get("brief"), item.get("title"),
+                         every, until,
                          time.strftime("%Y-%m-%dT%H:%M:%S")),
                     )
             await db.commit()
@@ -487,7 +512,7 @@ class Store:
                 cur = await db.execute(
                     "SELECT id, platform, account, kind, target, scheduled_at, status,"
                     " exact_text, brief, attempts, last_error, created_at, updated_at,"
-                    " recur_every_seconds, recur_until"
+                    " recur_every_seconds, recur_until, title"
                     " FROM queue_items WHERE status = ? ORDER BY scheduled_at LIMIT ?",
                     (status, limit),
                 )
@@ -495,7 +520,7 @@ class Store:
                 cur = await db.execute(
                     "SELECT id, platform, account, kind, target, scheduled_at, status,"
                     " exact_text, brief, attempts, last_error, created_at, updated_at,"
-                    " recur_every_seconds, recur_until"
+                    " recur_every_seconds, recur_until, title"
                     " FROM queue_items ORDER BY scheduled_at LIMIT ?",
                     (limit,),
                 )
@@ -508,6 +533,7 @@ class Store:
                 "last_error": r[10], "created_at": r[11], "updated_at": r[12],
                 "recur_every_seconds": float(r[13]) if r[13] else None,
                 "recur_until": float(r[14]) if r[14] else None,
+                "title": r[15],
             }
             for r in rows
         ]

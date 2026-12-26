@@ -89,6 +89,51 @@ def test_queue_add_with_recurrence(client):
     assert item["recur_until"] is not None
 
 
+def test_reddit_queue_title_create_edit_preserve_and_clear(client):
+    form = {"platform": "reddit", "kind": "post", "text": "The post body",
+            "target": "u/gobblesprang"}
+    response = client.post("/api/queue", data={**form, "title": "My post title"}, headers=AUTH)
+    assert response.status_code == 200
+    item_id = response.json()["id"]
+    item = client.get("/api/status", headers=AUTH).json()["queue"][0]
+    assert item["title"] == "My post title" and item["exact_text"] == "The post body"
+
+    for title in ("Edited title", None, ""):
+        update = {**form, "item_id": item_id}
+        if title is not None:
+            update["title"] = title
+        assert client.post("/api/queue/update", data=update, headers=AUTH).status_code == 200
+        item = client.get("/api/status", headers=AUTH).json()["queue"][0]
+        assert item["title"] == ("Edited title" if title is None else title or None)
+
+
+@pytest.mark.parametrize(("platform", "kind", "title"), [
+    ("reddit", "post", "x" * 301),
+    ("reddit", "comment", "A title"),
+    ("bluesky", "post", "A title"),
+])
+def test_queue_rejects_invalid_post_title(client, platform, kind, title):
+    assert client.post("/api/queue", data={
+        "platform": platform, "kind": kind, "text": "Body", "title": title,
+    }, headers=AUTH).status_code == 422
+    item_id = client.post("/api/queue", data={
+        "platform": "reddit", "kind": "post", "text": "Body",
+    }, headers=AUTH).json()["id"]
+    assert client.post("/api/queue/update", data={
+        "item_id": item_id, "platform": platform, "kind": kind, "text": "Body", "title": title,
+    }, headers=AUTH).status_code == 422
+
+
+def test_reddit_queue_accepts_maximum_length_title_and_clears_it_for_comments(client):
+    form = {"platform": "reddit", "kind": "post", "text": "Body", "title": "x" * 300}
+    response = client.post("/api/queue", data=form, headers=AUTH)
+    assert response.status_code == 200
+    assert client.post("/api/queue/update", data={
+        "item_id": response.json()["id"], "platform": "reddit", "kind": "comment", "text": "Reply",
+    }, headers=AUTH).status_code == 200
+    assert client.get("/api/status", headers=AUTH).json()["queue"][0]["title"] is None
+
+
 def test_queue_update_pending_only(client):
     item_id = client.post("/api/queue", data={
         "platform": "reddit", "kind": "post", "text": "original",
