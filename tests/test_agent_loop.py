@@ -117,6 +117,36 @@ async def test_screenshot_only_loop_grounds_and_types_without_dom(
 
 
 @pytest.mark.asyncio
+async def test_repeated_title_typing_is_not_blocked_as_a_duplicate_post(guardrails, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from bot_harness.ai.client import Grounding
+
+    observation = Observation("https://www.reddit.com/user/test/submit/", "Create post", "cG5n")
+    monkeypatch.setattr("bot_harness.core.agent_loop.perceive", AsyncMock(return_value=observation))
+    monkeypatch.setattr("bot_harness.core.agent_loop.human.human_click", AsyncMock())
+    type_text = AsyncMock()
+    monkeypatch.setattr("bot_harness.core.agent_loop.human.human_type", type_text)
+    monkeypatch.setattr("bot_harness.core.agent_loop.human.human_wait", AsyncMock())
+    guardrails.settings.dry_run_default = False
+    ai = FakeAI([
+        Plan(action="type_ref", intent="Title field", text="testie"),
+        Plan(action="type_ref", intent="Title field", text="testie"),
+        Plan(action="done"),
+    ])
+    ai.ground = AsyncMock(return_value=Grounding(x=240, y=180, confidence=0.9))
+    page = SimpleNamespace(viewport_size={"width": 800, "height": 600})
+
+    result = await run_agent_loop(page=page, ai=ai, guardrails=guardrails,
+                                  goal="Create a post", max_steps=3)
+
+    assert result.completed
+    assert type_text.await_count == 2
+    assert guardrails.check(action="post", content="testie").allowed
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(("x", "y", "confidence"), [
     (240, 180, 0.69), (-1, 180, 0.9), (800, 180, 0.9),
     (240, 600, 0.9), (float("nan"), 180, 0.9),

@@ -53,6 +53,36 @@ def test_blocked_term_and_duplicate(guardrails):
     assert not guardrails.check(action="comment", content="Hello World").allowed
 
 
+def test_typing_does_not_count_as_published_content(guardrails):
+    guardrails.record(action="type_ref", content="testie")
+    assert guardrails.check(action="type_ref", content="testie").allowed
+    assert guardrails.check(action="post", content="testie").allowed
+    assert not guardrails.check(action="type_ref", content="spammy").allowed
+
+
+@pytest.mark.parametrize("action", ["post", "comment", "reply"])
+def test_published_duplicates_stay_blocked_but_form_typing_is_allowed(guardrails, action):
+    guardrails.record(action=action, content="testie")
+    assert not guardrails.check(action=action, content="TESTIE").allowed
+    assert guardrails.check(action="type_ref", content="testie").allowed
+
+
+@pytest.mark.asyncio
+async def test_only_published_content_is_persisted(guardrails):
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    mark_seen = AsyncMock()
+    guardrails.store = SimpleNamespace(mark_seen=mark_seen)
+    guardrails.record(action="type_ref", content="testie")
+    await asyncio.sleep(0)
+    mark_seen.assert_not_called()
+    guardrails.record(action="post", content="testie")
+    await asyncio.sleep(0)
+    mark_seen.assert_awaited_once()
+
+
 def test_kill_switch(guardrails):
     guardrails.settings.kill_switch_file.parent.mkdir(parents=True, exist_ok=True)
     guardrails.settings.kill_switch_file.touch()

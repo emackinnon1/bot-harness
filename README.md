@@ -30,6 +30,9 @@ screenshot to `GROUNDING_MODEL`, which must support image input. The planner
 describes visible controls; the grounding model supplies click coordinates.
 Grounding requires confidence of at least 0.7 and coordinates inside the viewport.
 Invalid visual actions fail explicitly without being counted as executed.
+Typing into a form does not count as published content for duplicate detection.
+Duplicate hashes are checked and recorded only for posts, comments, and replies;
+form typing still passes content filtering, rate limits, and posting-hour checks.
 This path uses neither DOM control extraction nor CDP accessibility. When
 element references are available, text planning still uses `PLANNER_MODEL`.
 AI HTTP failures include the model, each attempted response format, and the

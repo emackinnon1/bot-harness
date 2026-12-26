@@ -25,6 +25,7 @@ log = logging.getLogger(__name__)
 
 # Actions that change state on a platform (vs. read-only browsing).
 MUTATING_ACTIONS = {"post", "comment", "reply", "like", "follow", "upvote", "click_ref", "type_ref"}
+PUBLISHING_ACTIONS = {"post", "comment", "reply"}
 
 
 @dataclass
@@ -104,9 +105,10 @@ class Guardrails:
             for term in self.policy.blocked_terms:
                 if term.lower() in lowered:
                     return Decision(False, f"blocked term present: {term!r}")
-            digest = hashlib.sha256(content.strip().lower().encode()).hexdigest()
-            if digest in self._seen_hashes:
-                return Decision(False, "duplicate content already posted")
+            if action in PUBLISHING_ACTIONS:
+                digest = hashlib.sha256(content.strip().lower().encode()).hexdigest()
+                if digest in self._seen_hashes:
+                    return Decision(False, "duplicate content already posted")
 
         local_time = datetime.now(self._posting_timezone)
         if action in MUTATING_ACTIONS and not (
@@ -162,7 +164,7 @@ class Guardrails:
         """Record an allowed action (call only after a passing check)."""
         self._recent_actions.append(time.time())
         self._session_actions += 1
-        if content:
+        if content and action in PUBLISHING_ACTIONS:
             digest = hashlib.sha256(content.strip().lower().encode()).hexdigest()
             self._seen_hashes.add(digest)
             if self.store is not None:
