@@ -111,6 +111,7 @@ class BrowserDriver:
         persona = self.settings.persona_for(account)
         self._persona = persona
         kwargs: dict = {
+            "headless": False,
             "user_agent": persona.user_agent,
             "viewport": {"width": persona.viewport_width, "height": persona.viewport_height},
             "locale": persona.locale,

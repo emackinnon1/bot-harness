@@ -114,6 +114,8 @@ make login PLATFORM=reddit ACCOUNT=gobblesprang
 This builds a separate viewer image and opens the existing saved profile. It
 runs no AI actions and submits no posts. If another session holds the profile
 lock, wait for that session to finish; never delete the lock file.
+Chromium is explicitly launched in headed mode on the virtual display so the
+viewer can show the browser, rather than a connected but black desktop.
 
 From another terminal on your Mac, forward the viewer through SSH:
 

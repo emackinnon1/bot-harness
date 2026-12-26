@@ -6,8 +6,26 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from bot_harness import cli
+from bot_harness.browser import driver as browser_driver
 from bot_harness.browser.driver import ProfileBusy
 from bot_harness.config import Settings
+
+
+@pytest.mark.asyncio
+async def test_saved_profile_launches_a_visible_browser(tmp_path, monkeypatch):
+    page = Mock(evaluate=AsyncMock())
+    context = Mock(pages=[page], close=AsyncMock())
+    launch = AsyncMock(return_value=context)
+    playwright = Mock(chromium=Mock(launch_persistent_context=launch), stop=AsyncMock())
+    monkeypatch.setattr(browser_driver, "async_playwright",
+                        lambda: Mock(start=AsyncMock(return_value=playwright)))
+    driver = browser_driver.BrowserDriver(Settings(profiles_dir=tmp_path))
+    try:
+        assert await driver.launch("reddit", "visible-profile") is page
+        assert launch.call_args.kwargs["headless"] is False
+    finally:
+        await driver.close()
+    context.close.assert_awaited_once()
 
 
 @pytest.mark.asyncio
