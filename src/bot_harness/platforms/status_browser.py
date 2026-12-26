@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 
+from bot_harness.browser.driver import ProfileBusy
 from bot_harness.config import Settings
 from bot_harness.storage.db import Store
 
@@ -43,6 +44,9 @@ async def refresh_all_statuses(settings: Settings, store: Store) -> None:
                 await _refresh_api_status(settings, store, row)
             elif platform in PROFILE_URLS:
                 await _refresh_browser_status(settings, store, row)
+        except ProfileBusy:
+            log.info("status refresh deferred for %s/%s: browser profile is in use",
+                     platform, row["account"])
         except Exception as exc:  # noqa: BLE001 - status failures must not crash the daemon
             log.warning("status refresh failed for %s/%s: %s", platform, row["account"], exc)
 
@@ -120,6 +124,8 @@ async def _refresh_browser_status(settings: Settings, store: Store, row: dict) -
             metrics=metrics, source="browser",
             error="profile session expired - re-login required" if login_wall else None,
         )
+    except ProfileBusy:
+        raise
     except Exception as exc:  # noqa: BLE001
         log.warning("browser status refresh failed for %s/%s: %s", platform, account, exc)
         await store.upsert_account_status(

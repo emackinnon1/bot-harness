@@ -19,6 +19,11 @@ expired mutations become `outcome_unknown` and are not automatically replayed.
 Queue edits and cancellations update pending jobs; successful recurrence creation
 is transactional and skips missed intervals rather than bursting catch-up posts.
 Worker and CLI browser sessions share exclusive profile locks.
+If an account's browser profile is busy, its status job returns to `pending`
+with a waiting detail and retries after 30 seconds, preserving the previous
+status snapshot. The worker never interrupts the session holding the lock.
+Do not delete profile lock files to force access; close the owning session
+when it is safe to do so.
 
 With accessibility capture disabled (the default), browser planning sends the
 screenshot to `GROUNDING_MODEL`, which must support image input. The planner

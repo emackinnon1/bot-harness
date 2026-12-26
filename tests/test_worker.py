@@ -139,6 +139,88 @@ async def test_profile_lock_fails_before_browser_launch(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_status_job_defers_busy_profile_preserves_snapshot_and_retries(tmp_path, monkeypatch):
+    import fcntl
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from bot_harness.config import Settings
+    from bot_harness.worker import Worker
+
+    settings = Settings(data_dir=tmp_path, profiles_dir=tmp_path / "profiles")
+    worker = Worker(settings)
+    try:
+        await worker.store.init()
+        await worker.store.upsert_account(platform="reddit", account="a", username="a")
+        account = await worker.store.get_account("reddit", "a")
+        await worker.store.upsert_account_status(
+            platform="reddit", account="a", username="a", metrics={"karma": "41"},
+            source="browser",
+        )
+        before = (await worker.store.list_account_status())[0]
+        job_id = await worker.jobs.submit(account["id"], "status")
+        directory = settings.profile_dir("reddit", "a")
+        directory.mkdir(parents=True)
+        with (directory / ".harness.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            await worker.execute(await worker.jobs.claim(worker.owner))
+            job = await worker.jobs.get(job_id)
+            assert job["status"] == "pending"
+            assert job["due_at"] > time.time()
+            assert job["owner"] is None and job["lease_until"] is None
+            assert "waiting" in job["error"]
+            assert (await worker.store.list_account_status())[0] == before
+            assert (await worker.store.get_account("reddit", "a"))["status"] == "active"
+
+        driver = SimpleNamespace(launch=AsyncMock(return_value=object()), close=AsyncMock())
+        monkeypatch.setattr("bot_harness.browser.driver.BrowserDriver", lambda _: driver)
+        monkeypatch.setattr("bot_harness.actions.human.human_navigate", AsyncMock())
+        monkeypatch.setattr("bot_harness.perception.capture.perceive", AsyncMock(
+            return_value=SimpleNamespace(to_text=lambda: "karma 42"),
+        ))
+        async with worker.store._connect() as db:
+            await db.execute("UPDATE jobs SET due_at=? WHERE id=?", (time.time() - 1, job_id))
+            await db.commit()
+
+        await worker.execute(await worker.jobs.claim(worker.owner))
+
+        job = await worker.jobs.get(job_id)
+        assert job["status"] == "succeeded" and job["attempts"] == 2 and job["error"] is None
+        snapshot = (await worker.store.list_account_status())[0]
+        assert snapshot["error"] is None and snapshot["metrics"] == {"karma": "42"}
+        driver.close.assert_awaited_once()
+    finally:
+        await worker.executor.ai.close()
+
+
+@pytest.mark.asyncio
+async def test_status_browser_error_is_still_failed_and_driver_is_closed(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from bot_harness.config import Settings
+    from bot_harness.worker import Worker
+
+    driver = SimpleNamespace(launch=AsyncMock(side_effect=RuntimeError("Browser launch failed")),
+                             close=AsyncMock())
+    monkeypatch.setattr("bot_harness.browser.driver.BrowserDriver", lambda _: driver)
+    worker = Worker(Settings(data_dir=tmp_path))
+    try:
+        await worker.store.init()
+        await worker.store.upsert_account(platform="reddit", account="a", username="a")
+        account = await worker.store.get_account("reddit", "a")
+        job_id = await worker.jobs.submit(account["id"], "status")
+
+        await worker.execute(await worker.jobs.claim(worker.owner))
+
+        job = await worker.jobs.get(job_id)
+        assert job["status"] == "failed" and job["error"] == "Browser launch failed"
+        driver.close.assert_awaited_once()
+    finally:
+        await worker.executor.ai.close()
+
+
+@pytest.mark.asyncio
 async def test_active_job_cancellation_records_uncertainty(tmp_path, monkeypatch):
     import asyncio
 
