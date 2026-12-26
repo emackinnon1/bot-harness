@@ -36,6 +36,10 @@ AI HTTP failures include the model, each attempted response format, and the
 server's response body (limited to 1,000 characters per attempt) in logs and
 job details. For HTTP 400, inspect that message to distinguish image-input,
 context-length, and structured-output errors rather than increasing retries.
+Timeouts and parsing errors retry the same response format. Only HTTP 400
+advances the fallback from `json_schema` to `json_object` to `text`; text
+responses still require valid JSON matching the requested schema. Errors
+include exception types so an empty timeout message is not lost.
 
 Registration remains best-effort: planner completion is not proof of a verified
 account. It leaves the account in `needs_relogin` and the job unverified until

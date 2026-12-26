@@ -50,8 +50,9 @@ class AIClient:
 
         Structured output is requested as a strict JSON schema derived from
         the pydantic model. Some servers (e.g. LM Studio) reject
-        `json_object` but accept `json_schema`; others do the reverse, so on
-        a 400 we retry once with the other format before giving up.
+        `json_object` but accept `json_schema`; others do the reverse. On
+        HTTP 400, try alternative formats, ending with text output that is
+        still schema-validated. Other failures retry the same format.
         """
         formats: list[dict[str, Any]] = [
             {
@@ -63,11 +64,13 @@ class AIClient:
                 },
             },
             {"type": "json_object"},
+            {"type": "text"},
         ]
+        format_index = 0
         last_error: Exception | None = None
         failures: list[str] = []
         for attempt in range(max_retries + 1):
-            fmt = formats[min(attempt, len(formats) - 1)]
+            fmt = formats[format_index]
             payload = {
                 "model": model,
                 "messages": messages,
@@ -88,8 +91,10 @@ class AIClient:
                     if len(body) > 1000:
                         body = body[:1000] + " [truncated]"
                     detail = f"HTTP {exc.response.status_code}: {body or '(empty response body)'}"
+                    if exc.response.status_code == 400:
+                        format_index = min(format_index + 1, len(formats) - 1)
                 else:
-                    detail = str(exc)
+                    detail = f"{type(exc).__name__}: {str(exc) or 'no additional details'}"
                 failure = f"attempt {attempt + 1} ({fmt['type']}): {detail}"
                 failures.append(failure)
                 log.warning("AI call failed (model=%s): %s", model, failure)

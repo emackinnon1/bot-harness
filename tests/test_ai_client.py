@@ -123,3 +123,72 @@ async def test_grounding_still_retries_with_json_object_after_schema_rejection()
         assert formats == ["json_schema", "json_object"]
     finally:
         await client.close()
+
+
+@pytest.mark.asyncio
+async def test_grounding_retries_timeout_without_changing_response_format():
+    formats = []
+
+    def handler(request):
+        formats.append(json.loads(request.content)["response_format"]["type"])
+        if len(formats) == 1:
+            raise httpx.ReadTimeout("", request=request)
+        if formats[-1] != "json_schema":
+            return httpx.Response(400, json={
+                "error": "'response_format.type' must be 'json_schema' or 'text'",
+            })
+        return httpx.Response(200, json={"choices": [{"message": {
+            "content": '{"x": 120, "y": 240, "confidence": 0.9}',
+        }}]})
+
+    mock = httpx.AsyncClient(base_url="http://localhost/v1", transport=httpx.MockTransport(handler))
+    client = AIClient(Settings(), client=mock)
+    try:
+        point = await client.ground(intent="Title field", screenshot_b64="cG5n")
+        assert point.x == 120 and point.y == 240
+        assert formats == ["json_schema", "json_schema"]
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_grounding_reports_exception_type_for_empty_timeout():
+    def handler(request):
+        raise httpx.ReadTimeout("", request=request)
+
+    mock = httpx.AsyncClient(base_url="http://localhost/v1", transport=httpx.MockTransport(handler))
+    client = AIClient(Settings(), client=mock)
+    try:
+        with pytest.raises(AIError, match="ReadTimeout"):
+            await client.ground(intent="Title field", screenshot_b64="cG5n")
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("content", [
+    '{"x": 120, "y": 240, "confidence": 0.9}',
+    '{"x": "invalid coordinate", "y": 240, "confidence": 0.9}',
+])
+async def test_grounding_falls_back_to_text_but_still_validates_coordinates(content):
+    formats = []
+
+    def handler(request):
+        fmt = json.loads(request.content)["response_format"]["type"]
+        formats.append(fmt)
+        if fmt != "text":
+            return httpx.Response(400, json={"error": "Unsupported response_format"})
+        return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
+
+    mock = httpx.AsyncClient(base_url="http://localhost/v1", transport=httpx.MockTransport(handler))
+    client = AIClient(Settings(), client=mock)
+    try:
+        if "invalid coordinate" in content:
+            with pytest.raises(AIError, match="ValidationError"):
+                await client.ground(intent="Title field", screenshot_b64="cG5n")
+        else:
+            point = await client.ground(intent="Title field", screenshot_b64="cG5n")
+            assert point.x == 120 and point.y == 240 and point.confidence == 0.9
+        assert formats == ["json_schema", "json_object", "text"]
+    finally:
+        await client.close()
