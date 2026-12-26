@@ -247,6 +247,9 @@ Reply with JSON only:
  "text": "...", "url": "...", "reasoning": "..."}
 For click_ref/type_ref, provide intent describing the visible button or field
 and its location; do not invent ref_id values. For type_ref, also provide text.
+For an input with visible placeholder text, quote that text and describe the
+editable area containing it. Do not describe the field as below the text unless
+the screenshot shows a separate label above the field.
 Do not wait for element references: screenshots are your source of page controls.
 Use wait only for a visible loading state. Use done only when the goal is visibly achieved.
 Never solve or bypass a CAPTCHA or human verification; stop for manual completion."""

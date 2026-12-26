@@ -339,7 +339,9 @@ async def test_responses_grounding_preserves_http_error_and_reasoning_context():
         return httpx.Response(400, json={"error": "Unsupported reasoning effort low"})
 
     mock = httpx.AsyncClient(base_url="http://localhost/v1", transport=httpx.MockTransport(handler))
-    client = AIClient(Settings(grounding_model="vision-model"), client=mock)
+    client = AIClient(
+        Settings(grounding_model="vision-model", grounding_reasoning_effort="low"), client=mock,
+    )
     try:
         with pytest.raises(AIError) as error:
             await client.ground(intent="Title field", screenshot_b64="cG5n")

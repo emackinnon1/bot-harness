@@ -27,7 +27,8 @@ when it is safe to do so.
 
 With accessibility capture disabled (the default), browser planning sends the
 screenshot to `GROUNDING_MODEL`, which must support image input. The planner
-describes visible controls; the grounding model supplies click coordinates.
+describes visible controls, distinguishing text inside an input from a separate
+label above it; the grounding model supplies click coordinates.
 Visual planning still uses `/v1/chat/completions`. Grounding uses
 `/v1/responses` with `reasoning.effort` set per request by
 `GROUNDING_REASONING_EFFORT` (default `low`; also `medium`, `high`, or `xhigh`).
