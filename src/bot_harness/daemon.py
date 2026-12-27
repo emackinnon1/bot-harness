@@ -19,7 +19,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from bot_harness.ai.client import AIClient
+from bot_harness.ai.client import AIClient, AIError
 from bot_harness.ai.content import generate_content
 from bot_harness.browser.driver import BrowserDriver, ProfileBusy
 from bot_harness.config import Settings, load_platform_policy
@@ -88,9 +88,15 @@ class Daemon:
         try:
             text = item["exact_text"]
             if text is None and item["brief"]:
-                generated = await generate_content(
-                    self.ai, brief=item["brief"], platform=platform
-                )
+                try:
+                    generated = await generate_content(
+                        self.ai, brief=item["brief"], platform=platform
+                    )
+                except AIError as exc:
+                    reason = f"AI content generation failed: {exc}"
+                    log.warning("queue item %d failed: %s", item["id"], reason)
+                    await self.store.mark_queue_result(item["id"], "failed", reason)
+                    return
                 text = generated.text
             if not text:
                 await self.store.mark_queue_result(item["id"], "failed", "no content")

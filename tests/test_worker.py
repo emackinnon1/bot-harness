@@ -338,6 +338,52 @@ async def test_reddit_queue_passes_profile_target_and_claimed_is_not_done(
 
 
 @pytest.mark.asyncio
+async def test_queue_brief_generation_failure_preserves_details(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    import httpx
+
+    from bot_harness.ai.client import AIClient
+    from bot_harness.config import Settings
+    from bot_harness.worker import Worker
+
+    def timeout(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/v1/chat/completions"
+        raise httpx.ReadTimeout("", request=request)
+
+    settings = Settings(data_dir=tmp_path, planner_model="brief-model")
+    worker = Worker(settings)
+    await worker.executor.ai.close()
+    async with httpx.AsyncClient(
+        base_url="http://localhost/v1", transport=httpx.MockTransport(timeout),
+    ) as client:
+        worker.executor.ai = AIClient(settings, client=client)
+        await worker.store.init()
+        await worker.store.upsert_account(platform="reddit", account="local", username="local")
+        account = await worker.store.get_account("reddit", "local")
+        assert account is not None
+        item_id = await worker.store.enqueue(
+            platform="reddit", account="local", kind="post",
+            brief="A garden update", scheduled_at=time.time() - 1,
+        )
+        job_id = await worker.jobs.submit(account["id"], "queue", {"item_id": item_id},
+                                          source_key=f"queue:{item_id}")
+        adapter_for = AsyncMock()
+        monkeypatch.setattr(worker.executor, "_adapter_for", adapter_for)
+
+        await worker.execute(await worker.jobs.claim(worker.owner))
+
+        item = (await worker.store.list_queue())[0]
+        job = await worker.jobs.get(job_id)
+        assert item["status"] == job["status"] == "failed"
+        assert item["last_error"] == job["error"]
+        assert item["last_error"].startswith("AI content generation failed:")
+        assert "model=brief-model" in item["last_error"]
+        assert "ReadTimeout" in item["last_error"]
+        adapter_for.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_reddit_title_is_checked_by_guardrails_before_browser_launch(tmp_path, monkeypatch):
     from unittest.mock import AsyncMock
 

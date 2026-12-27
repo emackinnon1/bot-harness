@@ -54,7 +54,9 @@ This path uses neither DOM control extraction nor CDP accessibility. When
 element references are available, text planning still uses `PLANNER_MODEL`.
 AI HTTP failures include the model, each attempted response format, and the
 server's response body (limited to 1,000 characters per attempt) in logs and
-job details. For HTTP 400, inspect that message to distinguish image-input,
+job details. A queued brief that fails to generate shows `AI content generation
+failed` with the planner model and retry details; no publishing is attempted.
+For HTTP 400, inspect that message to distinguish image-input,
 context-length, and structured-output errors rather than increasing retries.
 Timeouts and parsing errors retry the same response format. Only HTTP 400
 advances the fallback: planning tries `json_schema`, `json_object`, then `text`;
