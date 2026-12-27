@@ -45,4 +45,5 @@ async def generate_content(
             {"role": "user", "content": user},
         ],
         schema=GeneratedContent,
+        read_timeout_seconds=ai.settings.content_generation_read_timeout_seconds,
     )

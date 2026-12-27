@@ -90,6 +90,7 @@ class AIClient:
         messages: list[dict[str, Any]],
         schema: type[T],
         max_retries: int = 2,
+        read_timeout_seconds: float | None = None,
     ) -> T:
         """Call chat completions and parse the reply into `schema`.
 
@@ -112,6 +113,12 @@ class AIClient:
             {"type": "text"},
         ]
         format_index = 0
+        timeout = self._client.timeout
+        if read_timeout_seconds is not None:
+            timeout = httpx.Timeout(
+                connect=timeout.connect, read=read_timeout_seconds,
+                write=timeout.write, pool=timeout.pool,
+            )
         last_error: Exception | None = None
         failures: list[str] = []
         for attempt in range(max_retries + 1):
@@ -123,7 +130,7 @@ class AIClient:
                 "response_format": fmt,
             }
             try:
-                resp = await self._client.post("/chat/completions", json=payload)
+                resp = await self._client.post("/chat/completions", json=payload, timeout=timeout)
                 resp.raise_for_status()
                 content = resp.json()["choices"][0]["message"]["content"]
                 return schema.model_validate_json(content)

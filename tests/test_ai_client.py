@@ -4,7 +4,38 @@ import httpx
 import pytest
 
 from bot_harness.ai.client import AIClient, AIError, Grounding, Plan
+from bot_harness.ai.content import generate_content
 from bot_harness.config import Settings
+
+
+@pytest.mark.asyncio
+async def test_content_generation_overrides_only_its_read_timeout(monkeypatch, grounding_response):
+    monkeypatch.setenv("CONTENT_GENERATION_READ_TIMEOUT_SECONDS", "275")
+    settings = Settings(planner_model="shared-model", grounding_model="shared-model")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        assert payload["model"] == "shared-model"
+        if request.url.path == "/v1/responses":
+            assert request.extensions["timeout"] == default
+            return httpx.Response(200, json=grounding_response)
+        if payload["messages"][1]["content"].startswith("Brief:"):
+            assert request.extensions["timeout"] == {**default, "read": 275.0}
+            content = '{"text": "A garden update"}'
+        else:
+            assert request.extensions["timeout"] == default
+            content = '{"action": "done"}'
+        return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
+
+    timeout = httpx.Timeout(120.0)
+    default = timeout.as_dict()
+    async with httpx.AsyncClient(
+        base_url="http://localhost/v1", transport=httpx.MockTransport(handler), timeout=timeout,
+    ) as mock:
+        client = AIClient(settings, client=mock)
+        assert (await generate_content(client, brief="A garden update")).text == "A garden update"
+        assert (await client.plan(goal="test", observation_text="URL: x")).action == "done"
+        assert (await client.ground(intent="Title field", screenshot_b64="cG5n")).confidence == 0.9
 
 
 @pytest.mark.asyncio

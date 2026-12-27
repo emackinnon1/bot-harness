@@ -93,6 +93,9 @@ class Settings(BaseSettings):
     ai_base_url: str = "http://localhost:11434/v1"
     ai_api_key: str = "test-token-123"
     planner_model: str = "meta/muse-glimmer-1.5"
+    content_generation_read_timeout_seconds: float = Field(
+        default=300.0, gt=0, allow_inf_nan=False,
+    )
     grounding_model: str = "meta/muse-glimmer-1.5"
     grounding_reasoning_effort: Literal["low", "medium", "high", "xhigh"] = "low"
     grounding_coordinate_mode: Literal["pixels", "normalized"] = "pixels"
