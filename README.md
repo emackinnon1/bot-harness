@@ -37,6 +37,10 @@ Grounding sends the screenshot as `input_image` and validates only completed
 answer text, never reasoning output. Incomplete responses, refusals, and
 malformed coordinates fail explicitly. Responses are sent with `store: false`.
 Grounding requires confidence of at least 0.7 and coordinates inside the viewport.
+Set `GROUNDING_COORDINATE_MODE=normalized` for a model verified to return
+0–1000 coordinates (such as the tested Muse Glimmer 1.5 setup). The worker
+scales each axis to the screenshot's CSS-pixel viewport before checking bounds.
+The default is `pixels`; the worker does not guess which scale the model used.
 Invalid visual actions fail explicitly without being counted as executed.
 For diagnosis, set `CAPTURE_LOW_CONFIDENCE_GROUNDING=true` and recreate the daemon.
 Each low-confidence result (score from 0 up to but not including 0.7) replaces

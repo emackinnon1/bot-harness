@@ -175,11 +175,16 @@ class AIClient:
         last_error: Exception | None = None
         model = self.settings.grounding_model
         effort = self.settings.grounding_reasoning_effort
+        coordinates = (
+            "normalized coordinates from 0 to 1000 on each axis, with the origin at "
+            "the top left. Do not return pixel coordinates"
+            if self.settings.grounding_coordinate_mode == "normalized" else "screenshot pixels"
+        )
         for attempt in range(3):
             fmt = formats[format_index]
             payload = {
                 "model": model,
-                "instructions": GROUNDING_SYSTEM,
+                "instructions": GROUNDING_SYSTEM.replace("{coordinates}", coordinates),
                 "input": [{
                     "role": "user",
                     "content": [
@@ -255,6 +260,6 @@ Use wait only for a visible loading state. Use done only when the goal is visibl
 Never solve or bypass a CAPTCHA or human verification; stop for manual completion."""
 
 GROUNDING_SYSTEM = """You are a visual grounding model. Given a screenshot and an intent,
-return JSON only: {"x": <pixel x>, "y": <pixel y>, "confidence": 0.0-1.0}
-for the center of the target UI element in screenshot pixels. Do not guess when
+return JSON only: {"x": <number>, "y": <number>, "confidence": 0.0-1.0}
+for the center of the target UI element. Use {coordinates}. Do not guess when
 the target is absent or ambiguous: report confidence below 0.7."""

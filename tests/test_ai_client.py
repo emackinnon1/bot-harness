@@ -217,9 +217,12 @@ def grounding_response():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("effort", ["low", "high"])
+@pytest.mark.parametrize(("effort", "mode", "coordinates"), [
+    ("low", "pixels", "screenshot pixels"),
+    ("high", "normalized", "normalized coordinates from 0 to 1000"),
+])
 async def test_grounding_uses_responses_image_input_and_per_request_reasoning(
-    grounding_response, effort,
+    grounding_response, effort, mode, coordinates,
 ):
     def handler(request):
         assert request.url.path == "/v1/responses"
@@ -233,7 +236,7 @@ async def test_grounding_uses_responses_image_input_and_per_request_reasoning(
                 {"type": "input_image", "image_url": "data:image/png;base64,cG5n"},
             ],
         }]
-        assert "screenshot pixels" in payload["instructions"]
+        assert coordinates in payload["instructions"]
         fmt = payload["text"]["format"]
         assert fmt["type"] == "json_schema" and fmt["strict"] is True
         assert set(fmt["schema"]["required"]) == {"x", "y", "confidence"}
@@ -242,8 +245,10 @@ async def test_grounding_uses_responses_image_input_and_per_request_reasoning(
         return httpx.Response(200, json=grounding_response)
 
     mock = httpx.AsyncClient(base_url="http://localhost/v1", transport=httpx.MockTransport(handler))
-    client = AIClient(Settings(grounding_model="vision-model", grounding_reasoning_effort=effort),
-                      client=mock)
+    client = AIClient(Settings(
+        grounding_model="vision-model", grounding_reasoning_effort=effort,
+        grounding_coordinate_mode=mode,
+    ), client=mock)
     try:
         point = await client.ground(intent="Title field", screenshot_b64="cG5n")
         assert point == Grounding(x=120, y=240, confidence=0.9)

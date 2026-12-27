@@ -86,9 +86,12 @@ async def test_done_result_carries_history(guardrails, monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("confidence", [0.7, 0.9])
+@pytest.mark.parametrize(("mode", "raw", "confidence", "pixels"), [
+    ("pixels", (240, 180), 0.7, (240, 180)),
+    ("normalized", (250, 450), 0.98, (480, 486)),
+])
 async def test_screenshot_only_loop_grounds_and_types_without_dom(
-    guardrails, monkeypatch, confidence,
+    guardrails, monkeypatch, mode, raw, confidence, pixels,
 ):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
@@ -102,16 +105,17 @@ async def test_screenshot_only_loop_grounds_and_types_without_dom(
     monkeypatch.setattr("bot_harness.core.agent_loop.human.human_type", type_text)
     monkeypatch.setattr("bot_harness.core.agent_loop.human.human_wait", AsyncMock())
     guardrails.settings.dry_run_default = False
+    guardrails.settings.grounding_coordinate_mode = mode
     ai = FakeAI([Plan(action="type_ref", intent="the post title field", text="Test title")])
-    ai.ground = AsyncMock(return_value=Grounding(x=240, y=180, confidence=confidence))
-    page = SimpleNamespace(viewport_size={"width": 800, "height": 600})
+    ai.ground = AsyncMock(return_value=Grounding(x=raw[0], y=raw[1], confidence=confidence))
+    page = SimpleNamespace(viewport_size={"width": 1920, "height": 1080})
 
     result = await run_agent_loop(page=page, ai=ai, guardrails=guardrails,
                                   goal="Create a post", max_steps=1)
 
     assert ai.screenshot_b64 == "cG5n"
     ai.ground.assert_awaited_once_with(intent="the post title field", screenshot_b64="cG5n")
-    click.assert_awaited_once_with(page, 240, 180)
+    click.assert_awaited_once_with(page, *pixels)
     type_text.assert_awaited_once_with(page, "Test title")
     assert result.history[0].intent == "the post title field"
 
@@ -147,13 +151,16 @@ async def test_repeated_title_typing_is_not_blocked_as_a_duplicate_post(guardrai
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("x", "y", "confidence", "capture"), [
-    (240, 180, 0.69, False), (240, 180, 0.69, True),
-    (240, 180, float("nan"), True), (-1, 180, 0.9, True),
-    (800, 180, 0.9, False), (240, 600, 0.9, False), (float("nan"), 180, 0.9, False),
+@pytest.mark.parametrize(("x", "y", "confidence", "capture", "mode"), [
+    (240, 180, 0.69, False, "pixels"), (240, 180, 0.69, True, "pixels"),
+    (240, 180, float("nan"), True, "pixels"), (-1, 180, 0.9, True, "pixels"),
+    (800, 180, 0.9, False, "pixels"), (240, 600, 0.9, False, "pixels"),
+    (float("nan"), 180, 0.9, False, "pixels"),
+    (250, 1000, 0.98, False, "normalized"), (250, -1, 0.98, False, "normalized"),
+    (250, 450, 0.69, False, "normalized"),
 ])
 async def test_invalid_visual_grounding_is_reported_without_click(
-    guardrails, monkeypatch, x, y, confidence, capture,
+    guardrails, monkeypatch, x, y, confidence, capture, mode,
 ):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
@@ -166,6 +173,7 @@ async def test_invalid_visual_grounding_is_reported_without_click(
     monkeypatch.setattr("bot_harness.core.agent_loop.human.human_click", click)
     guardrails.settings.dry_run_default = False
     guardrails.settings.capture_low_confidence_grounding = capture
+    guardrails.settings.grounding_coordinate_mode = mode
     ai = FakeAI([Plan(action="click_ref", intent="the Post button")])
     ai.ground = AsyncMock(return_value=Grounding(x=x, y=y, confidence=confidence))
     page = SimpleNamespace(viewport_size={"width": 800, "height": 600})

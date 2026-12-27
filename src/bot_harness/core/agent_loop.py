@@ -82,7 +82,7 @@ def _save_grounding_frame(path: Path, screenshot_b64: str) -> str:
 
 async def _execute(
     page: Page, plan: Plan, observation: Observation, ai: AIClient,
-    *, grounding_capture: Path | None,
+    *, grounding_capture: Path | None, normalized_grounding: bool,
 ) -> None:
     if plan.action in {"click_ref", "type_ref"}:
         if plan.action == "type_ref" and not plan.text:
@@ -110,13 +110,16 @@ async def _execute(
                     reason += _save_grounding_frame(grounding_capture, observation.screenshot_b64)
                 raise ActionError(reason)
             viewport = page.viewport_size
+            x, y = point.x, point.y
+            if viewport is not None and normalized_grounding:
+                x = x / 1000 * viewport["width"]
+                y = y / 1000 * viewport["height"]
             if viewport is None or not (
-                math.isfinite(point.x) and math.isfinite(point.y)
-                and 0 <= point.x < viewport["width"] and 0 <= point.y < viewport["height"]
+                math.isfinite(x) and math.isfinite(y)
+                and 0 <= x < viewport["width"] and 0 <= y < viewport["height"]
             ):
                 raise ActionError("Visual grounding coordinates are outside the viewport "
                                   "or viewport bounds are unavailable")
-            x, y = point.x, point.y
             log.info("visual grounding intent=%s x=%.1f y=%.1f confidence=%.2f",
                      intent, x, y, point.confidence)
         await human.human_click(page, x, y)
@@ -196,7 +199,10 @@ async def run_agent_loop(
             continue
 
         try:
-            await _execute(page, plan, observation, ai, grounding_capture=grounding_capture)
+            await _execute(
+                page, plan, observation, ai, grounding_capture=grounding_capture,
+                normalized_grounding=guardrails.settings.grounding_coordinate_mode == "normalized",
+            )
         except ActionError as exc:
             reason = f"action failed: {exc} (last: {describe_step(record)})"
             log.warning("%s", reason)
