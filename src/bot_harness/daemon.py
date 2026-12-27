@@ -19,6 +19,8 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+from patchright.async_api import Error as BrowserError
+
 from bot_harness.ai.client import AIClient, AIError
 from bot_harness.ai.content import generate_content
 from bot_harness.browser.driver import BrowserDriver, ProfileBusy
@@ -147,6 +149,15 @@ class Daemon:
                 log.warning("queue item %d failed: %s", item["id"], result.error)
         except ProfileBusy:
             raise
+        except BrowserError as exc:
+            message = str(exc).strip().partition("\n")[0][:500]
+            reason = type(exc).__name__
+            if message:
+                reason = f"{reason}: {message}"
+            log.warning("queue item %d browser operation failed: %s", item["id"], reason)
+            await self.store.mark_queue_result(
+                item["id"], "outcome_unknown" if attempted else "failed", reason
+            )
         except Exception as exc:  # noqa: BLE001 - one bad item must not kill the daemon
             log.error("queue item %d error (%s)", item["id"], type(exc).__name__)
             await self.store.mark_queue_result(

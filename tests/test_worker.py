@@ -384,6 +384,53 @@ async def test_queue_brief_generation_failure_preserves_details(tmp_path, monkey
 
 
 @pytest.mark.asyncio
+async def test_queue_browser_closure_preserves_operation_details(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from patchright._impl._errors import TargetClosedError
+
+    from bot_harness.config import PlatformPolicy, Settings
+    from bot_harness.worker import Worker
+
+    worker = Worker(Settings(
+        data_dir=tmp_path, dry_run_default=False, audit_log_path=tmp_path / "audit.jsonl",
+        paused_file=tmp_path / "PAUSED", kill_switch_file=tmp_path / "KILL",
+        dry_run_override_file=tmp_path / "DRY_RUN_OVERRIDE",
+    ))
+    try:
+        await worker.store.init()
+        await worker.store.upsert_account(platform="reddit", account="local", username="local")
+        account = await worker.store.get_account("reddit", "local")
+        assert account is not None
+        item_id = await worker.store.enqueue(
+            platform="reddit", account="local", kind="post",
+            exact_text="A garden update", scheduled_at=time.time() - 1,
+        )
+        job_id = await worker.jobs.submit(account["id"], "queue", {"item_id": item_id},
+                                          source_key=f"queue:{item_id}")
+        monkeypatch.setattr("bot_harness.daemon.load_platform_policy", lambda *_: PlatformPolicy(
+            enabled=True, dry_run=False, posting_hours_start=0, posting_hours_end=24,
+        ))
+        adapter = AsyncMock()
+        adapter.post.side_effect = TargetClosedError("Page.screenshot: browser closed")
+        monkeypatch.setattr(worker.executor, "_adapter_for", AsyncMock(return_value=adapter))
+        job = await worker.jobs.claim(worker.owner)
+        assert job is not None
+
+        await worker.execute(job)
+
+        item = (await worker.store.list_queue())[0]
+        job = await worker.jobs.get(job_id)
+        assert item["status"] == job["status"] == "outcome_unknown"
+        assert item["last_error"] == job["error"]
+        assert "TargetClosedError: Page.screenshot: browser closed" in item["last_error"]
+        adapter.post.assert_awaited_once()
+        adapter.close.assert_awaited_once()
+    finally:
+        await worker.executor.ai.close()
+
+
+@pytest.mark.asyncio
 async def test_reddit_title_is_checked_by_guardrails_before_browser_launch(tmp_path, monkeypatch):
     from unittest.mock import AsyncMock
 
