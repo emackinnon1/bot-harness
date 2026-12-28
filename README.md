@@ -125,7 +125,8 @@ make up                # builds the linux/arm64 image; starts dashboard + daemon
 ```
 
 The image is pinned to `linux/arm64` (Raspberry Pi 5). On an Apple Silicon Mac
-the build is native; on the Pi it runs unmodified. If Patchright's bundled
+the build is native; on the Pi it runs unmodified. Its Python dependencies are
+installed with uv from `uv.lock`. If Patchright's bundled
 Chromium download fails on the Pi, install Debian's `chromium` package and set
 `BROWSER_EXECUTABLE_PATH=/usr/bin/chromium`.
 

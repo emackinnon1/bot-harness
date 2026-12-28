@@ -6,11 +6,15 @@
 # (docker compose already sets `platform: linux/arm64`.)
 FROM --platform=linux/arm64 python:3.12-slim-bookworm
 
+COPY --from=ghcr.io/astral-sh/uv:0.9.7 /uv /usr/local/bin/uv
+
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PIP_NO_CACHE_DIR=1 \
+    UV_NO_CACHE=1 \
+    UV_PYTHON_DOWNLOADS=never \
     DISPLAY=:99 \
-    PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+    PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
+    PATH="/app/.venv/bin:$PATH"
 
 WORKDIR /app
 
@@ -26,8 +30,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # Browser stage: Patchright's bundled ARM64 Chromium. Kept before the source
 # copy so code changes reuse this (slow) layer from cache.
-COPY pyproject.toml README.md ./
-RUN pip install --upgrade pip && pip install .
+COPY pyproject.toml uv.lock README.md ./
+RUN uv sync --locked --no-dev --no-install-project
 RUN patchright install chromium
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -38,7 +42,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 COPY src ./src
-RUN pip install --no-deps --force-reinstall .
+RUN uv sync --locked --no-dev --no-editable
 
 COPY config ./config
 COPY docker/entrypoint.sh /usr/local/bin/entrypoint.sh
