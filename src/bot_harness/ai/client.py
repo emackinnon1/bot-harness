@@ -262,10 +262,10 @@ Reply with JSON only:
  "text": "...", "url": "...", "reasoning": "..."}
 For click_ref/type_ref, provide intent describing the visible button or field
 and its location; do not invent ref_id values. For type_ref, also provide text.
-For an empty input with visible placeholder text inside it, quote the placeholder
-and ask to click the center of that text, not the input border. Describe nearby
-controls to distinguish the input. Do not mistake a separate label for a placeholder
-or describe the input as below its own placeholder.
+For an empty input or text editor with visible placeholder text inside it, quote
+the placeholder and ask to click the center of that text, not the field border.
+Describe nearby controls to distinguish the field. Do not mistake a separate label
+for a placeholder or describe the field as below its own placeholder.
 Do not wait for element references: screenshots are your source of page controls.
 Use wait only for a visible loading state. Use done only when the goal is visibly achieved.
 Never solve or bypass a CAPTCHA or human verification; stop for manual completion."""
