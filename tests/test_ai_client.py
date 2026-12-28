@@ -9,8 +9,9 @@ from bot_harness.config import Settings
 
 
 @pytest.mark.asyncio
-async def test_content_generation_overrides_only_its_read_timeout(monkeypatch, grounding_response):
+async def test_chat_read_timeout_overrides_are_scoped(monkeypatch, grounding_response):
     monkeypatch.setenv("CONTENT_GENERATION_READ_TIMEOUT_SECONDS", "275")
+    monkeypatch.setenv("VISUAL_PLANNING_READ_TIMEOUT_SECONDS", "290")
     settings = Settings(planner_model="shared-model", grounding_model="shared-model")
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -19,7 +20,11 @@ async def test_content_generation_overrides_only_its_read_timeout(monkeypatch, g
         if request.url.path == "/v1/responses":
             assert request.extensions["timeout"] == default
             return httpx.Response(200, json=grounding_response)
-        if payload["messages"][1]["content"].startswith("Brief:"):
+        user_content = payload["messages"][1]["content"]
+        if isinstance(user_content, list):
+            assert request.extensions["timeout"] == {**default, "read": 290.0}
+            content = '{"action": "done"}'
+        elif user_content.startswith("Brief:"):
             assert request.extensions["timeout"] == {**default, "read": 275.0}
             content = '{"text": "A garden update"}'
         else:
@@ -35,6 +40,8 @@ async def test_content_generation_overrides_only_its_read_timeout(monkeypatch, g
         client = AIClient(settings, client=mock)
         assert (await generate_content(client, brief="A garden update")).text == "A garden update"
         assert (await client.plan(goal="test", observation_text="URL: x")).action == "done"
+        plan = await client.plan(goal="test", observation_text="URL: x", screenshot_b64="cG5n")
+        assert plan.action == "done"
         assert (await client.ground(intent="Title field", screenshot_b64="cG5n")).confidence == 0.9
 
 

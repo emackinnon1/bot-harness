@@ -4,7 +4,7 @@ enabled: true
 dry_run: false
 rate_limits:
   actions_per_hour: 12
-  posts_per_day: 2
+  posts_per_day: 4
   comments_per_day: 5
 allowed_targets: []  # e.g. ["r/technology"] to restrict subreddits
 blocked_terms: []

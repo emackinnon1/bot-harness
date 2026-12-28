@@ -96,6 +96,9 @@ class Settings(BaseSettings):
     content_generation_read_timeout_seconds: float = Field(
         default=300.0, gt=0, allow_inf_nan=False,
     )
+    visual_planning_read_timeout_seconds: float = Field(
+        default=300.0, gt=0, allow_inf_nan=False,
+    )
     grounding_model: str = "meta/muse-glimmer-1.5"
     grounding_reasoning_effort: Literal["low", "medium", "high", "xhigh"] = "low"
     grounding_coordinate_mode: Literal["pixels", "normalized"] = "pixels"

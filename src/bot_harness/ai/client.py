@@ -168,6 +168,9 @@ class AIClient:
                 {"role": "user", "content": content},
             ],
             schema=Plan,
+            read_timeout_seconds=(
+                self.settings.visual_planning_read_timeout_seconds if screenshot_b64 else None
+            ),
         )
 
     async def ground(self, *, intent: str, screenshot_b64: str) -> Grounding:
