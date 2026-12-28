@@ -266,6 +266,8 @@ For an empty input or text editor with visible placeholder text inside it, quote
 the placeholder and ask to click the center of that text, not the field border.
 Describe nearby controls to distinguish the field. Do not mistake a separate label
 for a placeholder or describe the field as below its own placeholder.
+If a field already shows incorrect text, use type_ref with the exact required
+text instead of clicking it again; typing replaces the focused field's value.
 Do not wait for element references: screenshots are your source of page controls.
 Use wait only for a visible loading state. Use done only when the goal is visibly achieved.
 Never solve or bypass a CAPTCHA or human verification; stop for manual completion."""

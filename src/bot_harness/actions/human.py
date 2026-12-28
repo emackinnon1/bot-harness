@@ -70,7 +70,9 @@ async def human_click(page: Page, x: float, y: float) -> None:
 
 
 async def human_type(page: Page, text: str) -> None:
-    """Type with variable per-character cadence and occasional pauses."""
+    """Replace the focused field's current value, then type with jitter."""
+    await page.keyboard.press("Control+a")
+    await page.wait_for_timeout(random.uniform(40.0, 120.0))
     for ch in text:
         await page.keyboard.type(ch)
         delay = random.lognormvariate(math.log(85), 0.5)

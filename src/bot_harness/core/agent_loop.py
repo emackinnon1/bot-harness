@@ -171,6 +171,20 @@ async def run_agent_loop(
             step=step, url=observation.url, title=observation.title,
             action=plan.action, ref_id=plan.ref_id, reasoning=plan.reasoning, intent=plan.intent,
         )
+        if (
+            history
+            and plan.action == "click_ref"
+            and plan.text is None
+            and plan.url is None
+            and history[-1].action == "click_ref"
+            and history[-1].url == observation.url
+            and history[-1].intent == plan.intent
+        ):
+            return LoopResult(
+                step - 1, False,
+                f"blocked: repeated click on unchanged page (last: {describe_step(record)})",
+                last_step=record, history=[*history, record],
+            )
         history.append(record)
         log.info(
             "step %d plan=%s ref=%s intent=%s reasoning=%s",

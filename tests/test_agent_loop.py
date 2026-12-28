@@ -239,6 +239,36 @@ async def test_invalid_reference_is_not_silently_recorded_as_executed(guardrails
 
 
 @pytest.mark.asyncio
+async def test_repeated_click_on_unchanged_page_stops_before_rate_limit(
+    guardrails, monkeypatch,
+):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from bot_harness.ai.client import Grounding
+
+    observation = Observation("https://example.com/submit", "Create post", "cG5n")
+    monkeypatch.setattr("bot_harness.core.agent_loop.perceive",
+                        AsyncMock(return_value=observation))
+    click = AsyncMock()
+    monkeypatch.setattr("bot_harness.core.agent_loop.human.human_click", click)
+    monkeypatch.setattr("bot_harness.core.agent_loop.human.human_wait", AsyncMock())
+    guardrails.settings.dry_run_default = False
+    plan = Plan(action="click_ref", intent="the title field")
+    ai = FakeAI([plan, plan])
+    ai.ground = AsyncMock(return_value=Grounding(x=240, y=180, confidence=0.9))
+    page = SimpleNamespace(viewport_size={"width": 800, "height": 600})
+
+    result = await run_agent_loop(page=page, ai=ai, guardrails=guardrails,
+                                  goal="Create a post", max_steps=5)
+
+    assert not result.completed
+    assert "repeated click on unchanged page" in result.reason
+    assert click.await_count == 1
+    assert guardrails._session_actions == 1
+
+
+@pytest.mark.asyncio
 async def test_vision_planning_error_is_visible_in_loop_result(guardrails, monkeypatch):
     from unittest.mock import AsyncMock
 
