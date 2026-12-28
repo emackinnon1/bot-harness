@@ -262,14 +262,16 @@ Reply with JSON only:
  "text": "...", "url": "...", "reasoning": "..."}
 For click_ref/type_ref, provide intent describing the visible button or field
 and its location; do not invent ref_id values. For type_ref, also provide text.
-For an input with visible placeholder text, quote that text and describe the
-editable area containing it. Do not describe the field as below the text unless
-the screenshot shows a separate label above the field.
+For an empty input with visible placeholder text inside it, quote the placeholder
+and ask to click the center of that text, not the input border. Describe nearby
+controls to distinguish the input. Do not mistake a separate label for a placeholder
+or describe the input as below its own placeholder.
 Do not wait for element references: screenshots are your source of page controls.
 Use wait only for a visible loading state. Use done only when the goal is visibly achieved.
 Never solve or bypass a CAPTCHA or human verification; stop for manual completion."""
 
 GROUNDING_SYSTEM = """You are a visual grounding model. Given a screenshot and an intent,
 return JSON only: {"x": <number>, "y": <number>, "confidence": 0.0-1.0}
-for the center of the target UI element. Use {coordinates}. Do not guess when
-the target is absent or ambiguous: report confidence below 0.7."""
+for the center of the target UI element. If the intent asks for the center of
+text inside an element, target the text instead. Use {coordinates}. Do not guess
+when the target is absent or ambiguous: report confidence below 0.7."""
