@@ -29,7 +29,10 @@ class BrowserPlatformAdapter(PlatformAdapter):
         self.ai = ai
         self.guardrails = guardrails
 
-    async def _run_goal(self, goal: str, *, start_url: str | None = None) -> LoopResult:
+    async def _run_goal(
+        self, goal: str, *, start_url: str | None = None,
+        exact_text: str | None = None, exact_title: str | None = None,
+    ) -> LoopResult:
         page = await self.driver.launch(self.name, self.guardrails.account)
         destination = start_url or self.start_url
         if destination and (start_url is not None or page.url == "about:blank"):
@@ -49,16 +52,19 @@ class BrowserPlatformAdapter(PlatformAdapter):
                     f"machine before retrying. Last page: {page.url}",
                 )
         return await run_agent_loop(
-            page=page, ai=self.ai, guardrails=self.guardrails, goal=goal
+            page=page, ai=self.ai, guardrails=self.guardrails, goal=goal,
+            exact_text=exact_text, exact_title=exact_title,
         )
 
     async def post(self, text: str) -> PostResult:
-        result = await self._run_goal(f"Post this content on {self.name}: {text}")
+        result = await self._run_goal(
+            f"Post this content on {self.name}: {text}", exact_text=text
+        )
         return PostResult(ok=result.completed, error=None if result.completed else result.reason)
 
     async def reply(self, target_id: str, text: str) -> PostResult:
         result = await self._run_goal(
-            f"Reply to {target_id} on {self.name} with: {text}"
+            f"Reply to {target_id} on {self.name} with: {text}", exact_text=text
         )
         return PostResult(ok=result.completed, error=None if result.completed else result.reason)
 
@@ -75,7 +81,8 @@ class RedditAdapter(BrowserPlatformAdapter):
             return await super().post(text)
         result = await self._run_goal(
             f"Post this content on reddit: {text}\n"
-            f"Use this exact title: {title}. Do not change the title or body."
+            f"Use this exact title: {title}. Do not change the title or body.",
+            exact_text=text, exact_title=title,
         )
         return PostResult(ok=result.completed, error=None if result.completed else result.reason)
 
@@ -101,7 +108,9 @@ class RedditAdapter(BrowserPlatformAdapter):
             "After submission, open the new post's permalink and check its destination and body. "
             "Only report done when the post is visible at that permalink; do not submit twice."
         )
-        result = await self._run_goal(goal, start_url=composer)
+        result = await self._run_goal(
+            goal, start_url=composer, exact_text=text, exact_title=title
+        )
         if not result.completed:
             trace = "\n".join(describe_step(step) for step in result.history)
             error = f"{result.reason}\nStep trace:\n{trace}" if trace else result.reason

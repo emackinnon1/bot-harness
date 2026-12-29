@@ -39,6 +39,22 @@ CONFIG_DIR = Path("config")
 PLATFORMS = ["bluesky", "mastodon", "reddit", "instagram", "tiktok"]
 
 
+def _queue_content_fields(
+    *, use_brief: bool, text: str, brief: str,
+) -> tuple[str | None, str | None]:
+    if use_brief:
+        if text:
+            raise HTTPException(status_code=422, detail="brief mode cannot include exact text")
+        if not brief:
+            raise HTTPException(status_code=422, detail="provide a brief in brief mode")
+        return None, brief
+    if brief:
+        raise HTTPException(status_code=422, detail="brief requires use_brief=true")
+    if not text:
+        raise HTTPException(status_code=422, detail="provide exact text or enable brief mode")
+    return text, None
+
+
 def _fmt_ts(epoch: float | None) -> str:
     if not epoch:
         return "-"
@@ -370,6 +386,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         account: str = Form(default="default"),
         kind: str = Form(...),
         text: str = Form(default=""),
+        use_brief: bool = Form(default=False),
         title: str = Form(default=""),
         brief: str = Form(default=""),
         target: str = Form(default=""),
@@ -385,8 +402,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=422, detail=f"unknown platform {platform!r}")
         if kind not in ("post", "comment", "reply"):
             raise HTTPException(status_code=422, detail="kind must be post|comment|reply")
-        if not text and not brief:
-            raise HTTPException(status_code=422, detail="provide text or brief")
+        exact_text, brief_text = _queue_content_fields(
+            use_brief=use_brief, text=text, brief=brief,
+        )
         try:
             validate_queue_title(platform, kind, title)
         except ValueError as exc:
@@ -396,7 +414,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         await store.init()
         item_id = await store.enqueue(
             platform=platform, account=account, kind=kind,
-            scheduled_at=when, exact_text=text or None, brief=brief or None,
+            scheduled_at=when, exact_text=exact_text, brief=brief_text,
             target=target or None,
             title=title,
             recur_every_seconds=recur_every_seconds or None,
@@ -412,6 +430,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         account: str = Form(default="default"),
         kind: str = Form(...),
         text: str = Form(default=""),
+        use_brief: bool = Form(default=False),
         title: str = Form(default=""),
         brief: str = Form(default=""),
         target: str = Form(default=""),
@@ -427,8 +446,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=422, detail=f"unknown platform {platform!r}")
         if kind not in ("post", "comment", "reply"):
             raise HTTPException(status_code=422, detail="kind must be post|comment|reply")
-        if not text and not brief:
-            raise HTTPException(status_code=422, detail="provide text or brief")
+        exact_text, brief_text = _queue_content_fields(
+            use_brief=use_brief, text=text, brief=brief,
+        )
         submitted_title = title if "title" in await request.form() else None
         try:
             validate_queue_title(platform, kind, submitted_title)
@@ -439,7 +459,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         await store.init()
         ok = await store.update_queue_item(
             item_id, platform=platform, account=account, kind=kind, scheduled_at=when,
-            exact_text=text or None, brief=brief or None, target=target or None,
+            exact_text=exact_text, brief=brief_text, target=target or None,
             title=submitted_title,
             recur_every_seconds=recur_every_seconds or None,
             recur_until=recur_until or None,
@@ -948,8 +968,9 @@ def _queue_modal(d: dict) -> str:
         "<option value='reply'>reply</option></select></label>"
         "<label>Target (for comment/reply) <input name='target'></label></div>"
         "<label><input type='checkbox' name='use_brief'> Generate text with AI from a brief"
-        " (unchecked = post exact text)</label>"
-        "<label id='content-label'>Exact text <textarea name='content' rows='4' required></textarea></label>"
+        " (unchecked = use exact text)</label>"
+        "<label id='content-label'><span>Exact text</span> "
+        "<textarea name='content' rows='4' required></textarea></label>"
         "<div class='row'><label>Schedule: in "
         "<input name='in_amount' type='number' min='0' value='0'></label>"
         "<label><select name='in_unit'><option value='60'>minutes</option>"
@@ -983,6 +1004,11 @@ def _queue_modal(d: dict) -> str:
         "    document.getElementById('queue-title').textContent = 'Add queue item';"
         "    f.item_id.value = '';"
         "  }"
+        "  f.use_brief.onchange = () => {"
+        "    document.querySelector('#content-label span').textContent = "
+        "      f.use_brief.checked ? 'AI brief' : 'Exact text';"
+        "  };"
+        "  f.use_brief.onchange();"
         "  openModal('queue-modal');"
         "}"
         "document.querySelectorAll('.bh-edit-queue').forEach(b =>"
@@ -994,6 +1020,7 @@ def _queue_modal(d: dict) -> str:
         "    platform: f.platform.value, kind: f.kind.value, target: f.target.value,"
         "    text: f.use_brief.checked ? '' : f.content.value,"
         "    brief: f.use_brief.checked ? f.content.value : '',"
+        "    use_brief: String(f.use_brief.checked),"
         "    in_minutes: Number(f.in_amount.value) * Number(f.in_unit.value) / 60,"
         "    scheduled_at: f.scheduled_at.value ? new Date(f.scheduled_at.value).getTime() / 1000 : 0,"
         "    recur_every_seconds: Number(f.recur_amount.value) * Number(f.recur_unit.value),"

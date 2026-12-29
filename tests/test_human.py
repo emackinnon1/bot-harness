@@ -13,5 +13,5 @@ async def test_human_type_selects_existing_value_before_typing():
     await human_type(page, "contrite mice")
 
     assert keyboard.press.await_args_list[0].args == ("Control+a",)
-    typed = "".join(call.args[0] for call in keyboard.type.await_args_list)
-    assert typed == "contrite mice"
+    keyboard.insert_text.assert_awaited_once_with("contrite mice")
+    keyboard.type.assert_not_awaited()

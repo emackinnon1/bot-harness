@@ -70,15 +70,10 @@ async def human_click(page: Page, x: float, y: float) -> None:
 
 
 async def human_type(page: Page, text: str) -> None:
-    """Replace the focused field's current value, then type with jitter."""
+    """Replace the focused field's current value with the supplied text."""
     await page.keyboard.press("Control+a")
     await page.wait_for_timeout(random.uniform(40.0, 120.0))
-    for ch in text:
-        await page.keyboard.type(ch)
-        delay = random.lognormvariate(math.log(85), 0.5)
-        if ch in ".!?,":
-            delay += random.uniform(120, 350)  # humans pause at punctuation
-        await page.wait_for_timeout(max(20.0, delay))
+    await page.keyboard.insert_text(text)
 
 
 async def human_scroll(page: Page, direction: int = 1) -> None:

@@ -89,6 +89,56 @@ def test_queue_add_with_recurrence(client):
     assert item["recur_until"] is not None
 
 
+def test_queue_content_modes_are_explicit(client):
+    exact = client.post("/api/queue", data={
+        "platform": "reddit", "kind": "post", "text": "Contrite mice",
+        "use_brief": "false",
+    }, headers=AUTH)
+    assert exact.status_code == 200
+    exact_id = exact.json()["id"]
+    queue = client.get("/api/status", headers=AUTH).json()["queue"]
+    item = next(entry for entry in queue if entry["id"] == exact_id)
+    assert item["exact_text"] == "Contrite mice" and item["brief"] is None
+
+    brief = client.post("/api/queue", data={
+        "platform": "reddit", "kind": "post", "brief": "Write about mice",
+        "use_brief": "true",
+    }, headers=AUTH)
+    assert brief.status_code == 200
+    brief_id = brief.json()["id"]
+    queue = client.get("/api/status", headers=AUTH).json()["queue"]
+    item = next(entry for entry in queue if entry["id"] == brief_id)
+    assert item["exact_text"] is None and item["brief"] == "Write about mice"
+
+
+@pytest.mark.parametrize(("use_brief", "text", "brief"), [
+    ("false", "exact", "also brief"),
+    ("true", "exact", "brief"),
+    ("false", "", "brief without mode"),
+    ("true", " ", "brief with conflicting text"),
+])
+def test_queue_rejects_conflicting_or_missing_content_mode(client, use_brief, text, brief):
+    response = client.post("/api/queue", data={
+        "platform": "reddit", "kind": "post", "use_brief": use_brief,
+        "text": text, "brief": brief,
+    }, headers=AUTH)
+    assert response.status_code == 422
+
+
+def test_queue_update_switches_between_exact_and_brief_modes(client):
+    item_id = client.post("/api/queue", data={
+        "platform": "reddit", "kind": "post", "text": "Original",
+    }, headers=AUTH).json()["id"]
+
+    response = client.post("/api/queue/update", data={
+        "item_id": item_id, "platform": "reddit", "kind": "post",
+        "use_brief": "true", "brief": "Rewrite this",
+    }, headers=AUTH)
+    assert response.status_code == 200
+    item = client.get("/api/status", headers=AUTH).json()["queue"][0]
+    assert item["exact_text"] is None and item["brief"] == "Rewrite this"
+
+
 def test_reddit_queue_title_create_edit_preserve_and_clear(client):
     form = {"platform": "reddit", "kind": "post", "text": "The post body",
             "target": "u/gobblesprang"}

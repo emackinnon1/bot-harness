@@ -23,13 +23,13 @@ async def test_chat_read_timeout_overrides_are_scoped(monkeypatch, grounding_res
         user_content = payload["messages"][1]["content"]
         if isinstance(user_content, list):
             assert request.extensions["timeout"] == {**default, "read": 290.0}
-            content = '{"action": "done"}'
+            content = '{"action": "done", "text_target": "other"}'
         elif user_content.startswith("Brief:"):
             assert request.extensions["timeout"] == {**default, "read": 275.0}
             content = '{"text": "A garden update"}'
         else:
             assert request.extensions["timeout"] == default
-            content = '{"action": "done"}'
+            content = '{"action": "done", "text_target": "other"}'
         return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
 
     timeout = httpx.Timeout(120.0)
@@ -50,7 +50,9 @@ async def test_plan_parses_structured_json():
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.url.path == "/v1/chat/completions"
         return httpx.Response(200, json={
-            "choices": [{"message": {"content": '{"action": "done", "reasoning": "ok"}'}}]
+            "choices": [{"message": {"content":
+                                     '{"action": "done", "text_target": "other", '
+                                     '"reasoning": "ok"}'}}]
         })
 
     mock = httpx.AsyncClient(
@@ -81,14 +83,19 @@ async def test_screenshot_plan_uses_vision_model_and_visual_intent():
     def handler(request):
         payload = json.loads(request.content)
         assert payload["model"] == "vision-model"
+        schema = payload["response_format"]["json_schema"]["schema"]
+        assert "text_target" in schema["required"]
         content = payload["messages"][1]["content"]
         assert content[0]["type"] == "text" and "Goal: test" in content[0]["text"]
         assert content[1] == {
             "type": "image_url", "image_url": {"url": "data:image/png;base64,cG5n"},
         }
-        assert "do not wait for element references" in payload["messages"][0]["content"].lower()
+        system_prompt = payload["messages"][0]["content"].lower()
+        assert "do not wait for element references" in system_prompt
+        assert '"text_target": "title"|"body"|"other"' in system_prompt
         return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps({
-            "action": "click_ref", "intent": "the Create Post button", "reasoning": "Open composer",
+            "action": "click_ref", "intent": "the Create Post button",
+            "text_target": "other", "reasoning": "Open composer",
         })}}]})
 
     mock = httpx.AsyncClient(base_url="http://localhost/v1", transport=httpx.MockTransport(handler))
@@ -97,6 +104,7 @@ async def test_screenshot_plan_uses_vision_model_and_visual_intent():
     try:
         plan = await client.plan(goal="test", observation_text="URL: x", screenshot_b64="cG5n")
         assert plan.intent == "the Create Post button" and plan.ref_id is None
+        assert plan.text_target == "other"
     finally:
         await client.close()
 

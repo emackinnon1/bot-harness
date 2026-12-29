@@ -141,6 +141,8 @@ async def run_agent_loop(
     ai: AIClient,
     guardrails: Guardrails,
     goal: str,
+    exact_text: str | None = None,
+    exact_title: str | None = None,
     max_steps: int = 15,
 ) -> LoopResult:
     history: list[StepRecord] = []
@@ -167,6 +169,11 @@ async def run_agent_loop(
             log.warning("%s", reason)
             return LoopResult(step - 1, False, reason, last_step=history[-1] if history else None,
                               history=history)
+        if plan.action == "type_ref":
+            if plan.text_target == "body" and exact_text is not None:
+                plan = plan.model_copy(update={"text": exact_text})
+            elif plan.text_target == "title" and exact_title is not None:
+                plan = plan.model_copy(update={"text": exact_title})
         record = StepRecord(
             step=step, url=observation.url, title=observation.title,
             action=plan.action, ref_id=plan.ref_id, reasoning=plan.reasoning, intent=plan.intent,

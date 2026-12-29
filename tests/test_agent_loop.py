@@ -41,7 +41,8 @@ async def test_max_steps_reason_names_last_step(guardrails, monkeypatch):
                           screenshot_b64="")
 
     monkeypatch.setattr("bot_harness.core.agent_loop.perceive", fake_perceive)
-    ai = FakeAI([Plan(action="wait", reasoning="looking for the form")] * 3)
+    ai = FakeAI([Plan(action="wait", text_target="other",
+                      reasoning="looking for the form")] * 3)
 
     result = await run_agent_loop(page=None, ai=ai, guardrails=guardrails,
                                   goal="register", max_steps=3)
@@ -60,7 +61,8 @@ async def test_blocked_reason_names_last_step(guardrails, monkeypatch):
 
     monkeypatch.setattr("bot_harness.core.agent_loop.perceive", fake_perceive)
     guardrails.settings.paused_file.touch()
-    ai = FakeAI([Plan(action="click_ref", ref_id="e1", reasoning="submit")])
+    ai = FakeAI([Plan(action="click_ref", ref_id="e1", text_target="other",
+                      reasoning="submit")])
 
     result = await run_agent_loop(page=None, ai=ai, guardrails=guardrails,
                                   goal="register", max_steps=5)
@@ -76,7 +78,7 @@ async def test_done_result_carries_history(guardrails, monkeypatch):
         return Observation(url="https://example.com/", title="Example", screenshot_b64="")
 
     monkeypatch.setattr("bot_harness.core.agent_loop.perceive", fake_perceive)
-    ai = FakeAI([Plan(action="done", reasoning="account created")])
+    ai = FakeAI([Plan(action="done", text_target="other", reasoning="account created")])
 
     result = await run_agent_loop(page=None, ai=ai, guardrails=guardrails,
                                   goal="register", max_steps=5)
@@ -106,7 +108,8 @@ async def test_screenshot_only_loop_grounds_and_types_without_dom(
     monkeypatch.setattr("bot_harness.core.agent_loop.human.human_wait", AsyncMock())
     guardrails.settings.dry_run_default = False
     guardrails.settings.grounding_coordinate_mode = mode
-    ai = FakeAI([Plan(action="type_ref", intent="the post title field", text="Test title")])
+    ai = FakeAI([Plan(action="type_ref", intent="the post title field",
+                      text_target="title", text="Test title")])
     ai.ground = AsyncMock(return_value=Grounding(x=raw[0], y=raw[1], confidence=confidence))
     page = SimpleNamespace(viewport_size={"width": 1920, "height": 1080})
 
@@ -118,6 +121,43 @@ async def test_screenshot_only_loop_grounds_and_types_without_dom(
     click.assert_awaited_once_with(page, *pixels)
     type_text.assert_awaited_once_with(page, "Test title")
     assert result.history[0].intent == "the post title field"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("text_target", "exact_text", "exact_title", "expected"), [
+    ("body", "Exact queued body", "Exact queued title", "Exact queued body"),
+    ("title", "Exact queued body", "Exact queued title", "Exact queued title"),
+])
+async def test_type_ref_uses_application_supplied_post_text(
+    guardrails, monkeypatch, text_target, exact_text, exact_title, expected,
+):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from bot_harness.ai.client import Grounding
+
+    observation = Observation("https://example.com/submit", "Create post", "cG5n")
+    monkeypatch.setattr("bot_harness.core.agent_loop.perceive", AsyncMock(return_value=observation))
+    click = AsyncMock()
+    type_text = AsyncMock()
+    monkeypatch.setattr("bot_harness.core.agent_loop.human.human_click", click)
+    monkeypatch.setattr("bot_harness.core.agent_loop.human.human_type", type_text)
+    monkeypatch.setattr("bot_harness.core.agent_loop.human.human_wait", AsyncMock())
+    guardrails.settings.dry_run_default = False
+    ai = FakeAI([Plan(
+        action="type_ref", intent=f"the post {text_target} field",
+        text_target=text_target, text="planner-generated replacement",
+    )])
+    ai.ground = AsyncMock(return_value=Grounding(x=240, y=180, confidence=0.9))
+    page = SimpleNamespace(viewport_size={"width": 800, "height": 600})
+
+    result = await run_agent_loop(
+        page=page, ai=ai, guardrails=guardrails, goal="Create a post",
+        exact_text=exact_text, exact_title=exact_title, max_steps=1,
+    )
+
+    assert not result.completed
+    type_text.assert_awaited_once_with(page, expected)
 
 
 @pytest.mark.asyncio
@@ -135,9 +175,9 @@ async def test_repeated_title_typing_is_not_blocked_as_a_duplicate_post(guardrai
     monkeypatch.setattr("bot_harness.core.agent_loop.human.human_wait", AsyncMock())
     guardrails.settings.dry_run_default = False
     ai = FakeAI([
-        Plan(action="type_ref", intent="Title field", text="testie"),
-        Plan(action="type_ref", intent="Title field", text="testie"),
-        Plan(action="done"),
+        Plan(action="type_ref", intent="Title field", text_target="title", text="testie"),
+        Plan(action="type_ref", intent="Title field", text_target="title", text="testie"),
+        Plan(action="done", text_target="other"),
     ])
     ai.ground = AsyncMock(return_value=Grounding(x=240, y=180, confidence=0.9))
     page = SimpleNamespace(viewport_size={"width": 800, "height": 600})
@@ -174,7 +214,7 @@ async def test_invalid_visual_grounding_is_reported_without_click(
     guardrails.settings.dry_run_default = False
     guardrails.settings.capture_low_confidence_grounding = capture
     guardrails.settings.grounding_coordinate_mode = mode
-    ai = FakeAI([Plan(action="click_ref", intent="the Post button")])
+    ai = FakeAI([Plan(action="click_ref", intent="the Post button", text_target="other")])
     ai.ground = AsyncMock(return_value=Grounding(x=x, y=y, confidence=confidence))
     page = SimpleNamespace(viewport_size={"width": 800, "height": 600})
 
@@ -208,7 +248,7 @@ async def test_existing_element_action_does_not_need_visual_grounding(guardrails
     monkeypatch.setattr("bot_harness.core.agent_loop.human.human_click", click)
     monkeypatch.setattr("bot_harness.core.agent_loop.human.human_wait", AsyncMock())
     guardrails.settings.dry_run_default = False
-    ai = FakeAI([Plan(action="click_ref", ref_id="e1")])
+    ai = FakeAI([Plan(action="click_ref", ref_id="e1", text_target="other")])
     ai.ground = AsyncMock()
     page = SimpleNamespace()
 
@@ -228,7 +268,7 @@ async def test_invalid_reference_is_not_silently_recorded_as_executed(guardrails
     click = AsyncMock()
     monkeypatch.setattr("bot_harness.core.agent_loop.human.human_click", click)
     guardrails.settings.dry_run_default = False
-    ai = FakeAI([Plan(action="click_ref", ref_id="invented")])
+    ai = FakeAI([Plan(action="click_ref", ref_id="invented", text_target="other")])
 
     result = await run_agent_loop(page=None, ai=ai, guardrails=guardrails,
                                   goal="Post", max_steps=1)
@@ -254,7 +294,7 @@ async def test_repeated_click_on_unchanged_page_stops_before_rate_limit(
     monkeypatch.setattr("bot_harness.core.agent_loop.human.human_click", click)
     monkeypatch.setattr("bot_harness.core.agent_loop.human.human_wait", AsyncMock())
     guardrails.settings.dry_run_default = False
-    plan = Plan(action="click_ref", intent="the title field")
+    plan = Plan(action="click_ref", intent="the title field", text_target="other")
     ai = FakeAI([plan, plan])
     ai.ground = AsyncMock(return_value=Grounding(x=240, y=180, confidence=0.9))
     page = SimpleNamespace(viewport_size={"width": 800, "height": 600})

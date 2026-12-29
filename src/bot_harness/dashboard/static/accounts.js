@@ -115,6 +115,7 @@ $('#editor-form').addEventListener('submit',async event=>{
   if(accountId){data.platform=current.account.platform;data.account=current.account.slug;}
   if(kind==='queue') {
     data.text=data.use_brief==='true'?'':data.content;data.brief=data.use_brief==='true'?data.content:'';
+    data.use_brief=String(data.use_brief==='true');
     data.scheduled_at=data.scheduled_at?new Date(data.scheduled_at).getTime()/1000:0;
     data.recur_until=data.recur_until?new Date(data.recur_until).getTime()/1000:0;
     if(item.id)data.item_id=item.id;

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any, TypeVar
+from typing import Any, Literal, TypeVar
 
 import httpx
 from pydantic import BaseModel, ValidationError
@@ -235,6 +235,7 @@ class Plan(BaseModel):
     action: str  # click_ref | type_ref | scroll | navigate | done | wait
     ref_id: str | None = None
     intent: str | None = None
+    text_target: Literal["title", "body", "other"]
     text: str | None = None
     url: str | None = None
     reasoning: str = ""
@@ -250,18 +251,25 @@ PLANNER_SYSTEM = """You are a browser agent. Given a goal and a list of page ele
 (each with an id like [e12], role, name, and position), choose exactly ONE next action.
 Reply with JSON only:
 {"action": "click_ref"|"type_ref"|"scroll"|"navigate"|"done"|"wait",
- "ref_id": "...", "text": "...", "url": "...", "reasoning": "..."}
+ "ref_id": "...", "text_target": "title"|"body"|"other",
+ "text": "...", "url": "...", "reasoning": "..."}
 Use click_ref/type_ref with a ref_id from the list. Use done when the goal is achieved.
-Never invent element ids."""
+Always set text_target: use title/body for those post fields and other otherwise.
+For type_ref, classify the target field as title, body, or other. Never invent element ids."""
 
 VISION_PLANNER_SYSTEM = """You are a browser agent operating from the attached screenshot.
 Choose exactly ONE next action based on what is actually visible.
 Reply with JSON only:
 {"action": "click_ref"|"type_ref"|"scroll"|"navigate"|"done"|"wait",
  "intent": "precise visual description of the target control",
+ "text_target": "title"|"body"|"other",
  "text": "...", "url": "...", "reasoning": "..."}
 For click_ref/type_ref, provide intent describing the visible button or field
 and its location; do not invent ref_id values. For type_ref, also provide text.
+For type_ref, classify a post title field as title, the post body editor as body,
+and any other text field as other. The application may replace the text for title
+or body targets with the exact supplied content. Always set text_target to other
+when the action does not type into a title or body field.
 For an empty input or text editor with visible placeholder text inside it, quote
 the placeholder and ask to click the center of that text, not the field border.
 Describe nearby controls to distinguish the field. Do not mistake a separate label

@@ -286,6 +286,11 @@ value selects the saved browser profile (account slug), not the destination.
 The Reddit queue editor includes an optional post title (up to 300 characters),
 separate from the body or AI brief. A supplied title is used verbatim and kept
 on recurring posts; leaving it blank lets the browser agent choose a title.
+The brief toggle is sent explicitly to the queue API, which rejects conflicting
+text/brief inputs. API callers must send `use_brief=true` with a non-empty
+`brief` and empty `text` for generation; exact mode requires non-empty `text`
+and empty `brief`. The browser planner chooses which title/body field to fill,
+but the application supplies the exact queued text for typing.
 The title field appears only for Reddit items with Kind set to `post`. After
 deploying dashboard changes, rebuild the dashboard container, not just restart
 it (`docker compose up -d --build dashboard`). Dashboard asset URLs are

@@ -79,7 +79,9 @@ async def test_reddit_untargeted_post_preserves_existing_goal():
     adapter._run_goal = AsyncMock(return_value=LoopResult(1, True, "planner reported done"))
 
     assert (await adapter.post("Test content")).ok
-    adapter._run_goal.assert_awaited_once_with("Post this content on reddit: Test content")
+    adapter._run_goal.assert_awaited_once_with(
+        "Post this content on reddit: Test content", exact_text="Test content"
+    )
 
 
 @pytest.mark.asyncio
@@ -97,6 +99,8 @@ async def test_reddit_supplied_title_reaches_planner_without_title_generation(ta
     assert "Use this exact title: Exact title" in goal
     assert "Exact body" in goal
     assert "Choose a short appropriate title" not in goal
+    assert adapter._run_goal.call_args.kwargs["exact_text"] == "Exact body"
+    assert adapter._run_goal.call_args.kwargs["exact_title"] == "Exact title"
 
 
 @pytest.mark.asyncio

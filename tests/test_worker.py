@@ -384,6 +384,50 @@ async def test_queue_brief_generation_failure_preserves_details(tmp_path, monkey
 
 
 @pytest.mark.asyncio
+async def test_queue_exact_body_bypasses_generation_and_reaches_adapter(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from bot_harness.config import PlatformPolicy, Settings
+    from bot_harness.platforms.base import PostResult
+    from bot_harness.worker import Worker
+
+    worker = Worker(Settings(
+        data_dir=tmp_path, dry_run_default=False, audit_log_path=tmp_path / "audit.jsonl",
+        paused_file=tmp_path / "PAUSED", kill_switch_file=tmp_path / "KILL",
+        dry_run_override_file=tmp_path / "DRY_RUN_OVERRIDE",
+    ))
+    try:
+        await worker.store.init()
+        await worker.store.upsert_account(platform="reddit", account="local", username="local")
+        account = await worker.store.get_account("reddit", "local")
+        assert account is not None
+        exact_body = "The exact queued body"
+        item_id = await worker.store.enqueue(
+            platform="reddit", account="local", kind="post", exact_text=exact_body,
+            target="u/local", scheduled_at=time.time() - 1,
+        )
+        job_id = await worker.jobs.submit(account["id"], "queue", {"item_id": item_id},
+                                          source_key=f"queue:{item_id}")
+        adapter = AsyncMock()
+        adapter.post_to.return_value = PostResult(ok=True)
+        monkeypatch.setattr(worker.executor, "_adapter_for", AsyncMock(return_value=adapter))
+        generate = AsyncMock()
+        monkeypatch.setattr("bot_harness.daemon.generate_content", generate)
+        monkeypatch.setattr("bot_harness.daemon.load_platform_policy", lambda *_: PlatformPolicy(
+            enabled=True, dry_run=False, posting_hours_start=0, posting_hours_end=24,
+        ))
+
+        await worker.execute(await worker.jobs.claim(worker.owner))
+
+        assert (await worker.store.list_queue())[0]["status"] == "done"
+        assert (await worker.jobs.get(job_id))["status"] == "succeeded"
+        adapter.post_to.assert_awaited_once_with(exact_body, "u/local")
+        generate.assert_not_awaited()
+    finally:
+        await worker.executor.ai.close()
+
+
+@pytest.mark.asyncio
 async def test_queue_browser_closure_preserves_operation_details(tmp_path, monkeypatch):
     from unittest.mock import AsyncMock
 
