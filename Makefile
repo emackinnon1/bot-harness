@@ -2,6 +2,7 @@
 #
 #   make help        list targets
 #   make up          build + start dashboard and daemon
+#   make up-no-deps  build + start dashboard and daemon, without starting dependencies
 #   make run         one-off agent run (dry-run unless LIVE=1)
 #   make test        pytest + ruff on the host venv
 #
@@ -33,7 +34,7 @@ INTERVAL ?= 240
 ENABLED ?=
 STATUS ?=
 
-.PHONY: help env build up down teardown rebuild restart logs ps status kill pause resume \
+.PHONY: help env build up up-no-deps down teardown rebuild restart logs ps status kill pause resume \
         dry-run run shell test lint check clean image-info daemon daemon-logs \
         queue-add queue-list behavior-add behavior-list login
 
@@ -48,6 +49,10 @@ build: env ## Build the linux/arm64 image (Pi 5 target; platform pinned in Docke
 
 up: env ## Start the dashboard and daemon services in the background
 	$(COMPOSE) up -d --build dashboard daemon
+	@echo "Dashboard: http://127.0.0.1:8080"
+
+up-no-deps: env ## Build + start dashboard and daemon without starting dependencies
+	$(COMPOSE) up -d --build --no-deps dashboard daemon
 	@echo "Dashboard: http://127.0.0.1:8080"
 
 down: ## Stop and remove service containers and networks (keeps ./data)
