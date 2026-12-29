@@ -73,6 +73,26 @@ async def test_blocked_reason_names_last_step(guardrails, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_type_action_without_target_fails_before_audit(guardrails, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    observation = Observation("https://example.com/submit", "Create post", "cG5n")
+    monkeypatch.setattr("bot_harness.core.agent_loop.perceive", AsyncMock(return_value=observation))
+    ai = FakeAI([Plan(action="type_ref", text_target="body", text="Exact body")])
+
+    result = await run_agent_loop(
+        page=None, ai=ai, guardrails=guardrails, goal="Create a post", max_steps=1,
+    )
+
+    assert not result.completed
+    assert result.steps == 0
+    assert "invalid planner action at step 1" in result.reason
+    assert "valid ref_id or visual intent" in result.reason
+    assert guardrails._session_actions == 0
+    assert not guardrails.settings.audit_log_path.exists()
+
+
+@pytest.mark.asyncio
 async def test_done_result_carries_history(guardrails, monkeypatch):
     async def fake_perceive(page, ax_tree=False):
         return Observation(url="https://example.com/", title="Example", screenshot_b64="")
@@ -273,7 +293,7 @@ async def test_invalid_reference_is_not_silently_recorded_as_executed(guardrails
     result = await run_agent_loop(page=None, ai=ai, guardrails=guardrails,
                                   goal="Post", max_steps=1)
 
-    assert "requires a valid element reference or visual intent" in result.reason
+    assert "requires a valid ref_id or visual intent" in result.reason
     assert guardrails._session_actions == 0
     click.assert_not_awaited()
 

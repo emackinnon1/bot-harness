@@ -80,6 +80,21 @@ def _save_grounding_frame(path: Path, screenshot_b64: str) -> str:
     return f"; diagnostic screenshot saved locally at {path}"
 
 
+def _action_target_error(plan: Plan, observation: Observation) -> str | None:
+    if plan.action not in {"click_ref", "type_ref"}:
+        return None
+    if plan.action == "type_ref" and not plan.text:
+        return "type_ref requires non-empty text"
+    el = observation.element_by_ref(plan.ref_id) if plan.ref_id else None
+    if el is not None and el.width > 0 and el.height > 0:
+        return None
+    intent = plan.intent or (el.name if el is not None else None)
+    if not intent or not observation.screenshot_b64:
+        return ("click_ref/type_ref requires a valid ref_id or visual intent "
+                "with a screenshot")
+    return None
+
+
 async def _execute(
     page: Page, plan: Plan, observation: Observation, ai: AIClient,
     *, grounding_capture: Path | None, normalized_grounding: bool,
@@ -93,7 +108,7 @@ async def _execute(
         else:
             intent = plan.intent or (el.name if el is not None else None)
             if not intent or not observation.screenshot_b64:
-                raise ActionError("Action requires a valid element reference or visual intent "
+                raise ActionError("click_ref/type_ref requires a valid ref_id or visual intent "
                                   "with a screenshot")
             try:
                 point = await ai.ground(intent=intent, screenshot_b64=observation.screenshot_b64)
@@ -210,11 +225,18 @@ async def run_agent_loop(
             target=plan.url or plan.ref_id,
             content=plan.text,
         )
-        guardrails.audit(decision, plan.action, ref_id=plan.ref_id, reasoning=plan.reasoning)
         if not decision.allowed:
+            guardrails.audit(decision, plan.action, ref_id=plan.ref_id, reasoning=plan.reasoning)
             return LoopResult(step - 1, False,
                               f"blocked: {decision.reason} (last: {describe_step(record)})",
                               last_step=record, history=history)
+        target_error = _action_target_error(plan, observation)
+        if target_error:
+            reason = f"invalid planner action at step {step}: {target_error}"
+            log.warning("%s", reason)
+            return LoopResult(step - 1, False, f"{reason} (last: {describe_step(record)})",
+                              last_step=record, history=history)
+        guardrails.audit(decision, plan.action, ref_id=plan.ref_id, reasoning=plan.reasoning)
         if guardrails.dry_run:
             log.info("dry-run: would execute %s", plan.action)
             continue

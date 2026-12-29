@@ -284,7 +284,7 @@ class Daemon:
                         goal=behavior["prompt"], max_steps=15,
                     )
                     if not result.completed:
-                        raise RuntimeError("Behavior did not complete")
+                        raise RuntimeError(f"Behavior did not complete: {result.reason}")
                 finally:
                     await driver.close()
         finally:

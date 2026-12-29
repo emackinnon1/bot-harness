@@ -93,6 +93,7 @@ async def test_screenshot_plan_uses_vision_model_and_visual_intent():
         system_prompt = payload["messages"][0]["content"].lower()
         assert "do not wait for element references" in system_prompt
         assert '"text_target": "title"|"body"|"other"' in system_prompt
+        assert "without a non-empty visual intent" in system_prompt
         return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps({
             "action": "click_ref", "intent": "the Create Post button",
             "text_target": "other", "reasoning": "Open composer",

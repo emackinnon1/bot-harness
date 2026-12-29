@@ -63,13 +63,56 @@ async def test_worker_blocks_disabled_account_and_reports_uncertain_failure(tmp_
     )
 
     async def fail(behavior):
-        raise RuntimeError("potential side effect")
+        raise RuntimeError("Behavior did not complete: invalid planner action at step 2")
 
     monkeypatch.setattr(worker.executor, "_run_behavior", fail)
     job_id = await worker.jobs.submit(account["id"], "behavior", {"name": "one"})
     await worker.execute(await worker.jobs.claim(worker.owner))
     assert (await worker.jobs.get(job_id))["status"] == "outcome_unknown"
+    assert (await worker.jobs.get(job_id))["error"] == (
+        "RuntimeError: Behavior did not complete: invalid planner action at step 2"
+    )
     await worker.executor.ai.close()
+
+
+@pytest.mark.asyncio
+async def test_behavior_runtime_error_preserves_agent_loop_reason(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from bot_harness.config import PlatformPolicy, Settings
+    from bot_harness.core.agent_loop import LoopResult
+    from bot_harness.worker import Worker
+
+    worker = Worker(Settings(data_dir=tmp_path))
+    await worker.store.init()
+    driver = SimpleNamespace(
+        launch=AsyncMock(return_value=SimpleNamespace(url="about:blank")),
+        close=AsyncMock(),
+    )
+    monkeypatch.setattr("bot_harness.daemon.BrowserDriver", lambda *_: driver)
+    monkeypatch.setattr("bot_harness.daemon.load_platform_policy", lambda *_: PlatformPolicy(
+        enabled=True, dry_run=False,
+    ))
+    loop = AsyncMock(return_value=LoopResult(
+        1, False, "invalid planner action at step 2: missing visual target",
+    ))
+    monkeypatch.setattr("bot_harness.core.agent_loop.run_agent_loop", loop)
+
+    try:
+        with pytest.raises(
+            RuntimeError,
+            match=("Behavior did not complete: invalid planner action at step 2: "
+                   "missing visual target"),
+        ):
+            await worker.executor._run_behavior({
+                "name": "first-post", "platform": "reddit", "account": "local",
+                "dry_run": False, "start_urls": "", "prompt": "Post an update",
+                "interval_minutes": 240,
+            })
+        driver.close.assert_awaited_once()
+    finally:
+        await worker.executor.ai.close()
 
 
 def test_per_behavior_dry_run_preserves_dashboard_override(tmp_path):

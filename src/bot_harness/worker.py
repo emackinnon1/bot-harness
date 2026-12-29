@@ -131,9 +131,16 @@ class Worker:
             await self.jobs.defer(job["id"], self.owner)
         except Exception as exc:
             log.error("Job %s failed (%s)", job["id"], type(exc).__name__)
+            error = type(exc).__name__
+            if job["kind"] == "behavior":
+                detail = str(exc).strip()
+                if detail:
+                    error = f"{error}: {detail}"
+                if len(error) > 2000:
+                    error = error[:1987] + " [truncated]"
             await self.jobs.finish(job["id"], self.owner,
                                    "failed" if job["kind"] == "status" else "outcome_unknown",
-                                   type(exc).__name__)
+                                   error)
 
     async def monitor(self, job_id, execution):
         while not execution.done():

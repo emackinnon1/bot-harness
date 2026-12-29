@@ -255,7 +255,8 @@ Reply with JSON only:
  "text": "...", "url": "...", "reasoning": "..."}
 Use click_ref/type_ref with a ref_id from the list. Use done when the goal is achieved.
 Always set text_target: use title/body for those post fields and other otherwise.
-For type_ref, classify the target field as title, body, or other. Never invent element ids."""
+For type_ref, classify the target field as title, body, or other. Never invent element ids.
+Never return click_ref/type_ref without a ref_id from the listed elements."""
 
 VISION_PLANNER_SYSTEM = """You are a browser agent operating from the attached screenshot.
 Choose exactly ONE next action based on what is actually visible.
@@ -266,6 +267,7 @@ Reply with JSON only:
  "text": "...", "url": "...", "reasoning": "..."}
 For click_ref/type_ref, provide intent describing the visible button or field
 and its location; do not invent ref_id values. For type_ref, also provide text.
+Never return click_ref/type_ref without a non-empty visual intent.
 For type_ref, classify a post title field as title, the post body editor as body,
 and any other text field as other. The application may replace the text for title
 or body targets with the exact supplied content. Always set text_target to other
