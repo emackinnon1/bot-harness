@@ -93,6 +93,84 @@ async def test_type_action_without_target_fails_before_audit(guardrails, monkeyp
 
 
 @pytest.mark.asyncio
+async def test_reddit_behavior_stops_if_page_leaves_required_destination(
+    guardrails, monkeypatch,
+):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    perceive = AsyncMock()
+    monkeypatch.setattr("bot_harness.core.agent_loop.perceive", perceive)
+    ai = FakeAI([])
+    page = SimpleNamespace(url="https://www.reddit.com/r/haiku/submit/")
+
+    result = await run_agent_loop(
+        page=page, ai=ai, guardrails=guardrails, goal="Post a haiku",
+        required_reddit_composer="https://www.reddit.com/user/gobblesprang/submit/",
+    )
+
+    assert not result.completed
+    assert "required Reddit destination changed" in result.reason
+    assert "r/haiku/submit" in result.reason
+    perceive.assert_not_awaited()
+    assert guardrails._session_actions == 0
+
+
+@pytest.mark.asyncio
+async def test_reddit_behavior_blocks_destination_picker_click_before_execution(
+    guardrails, monkeypatch,
+):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from bot_harness.perception.models import ElementRef
+
+    observation = Observation(
+        "https://www.reddit.com/user/gobblesprang/submit/",
+        "Create post", "cG5n",
+        elements=[ElementRef("e1", "button", "Choose community", 0, 0, 1, 1)],
+    )
+    monkeypatch.setattr(
+        "bot_harness.core.agent_loop.perceive",
+        AsyncMock(return_value=observation),
+    )
+    click = AsyncMock()
+    monkeypatch.setattr("bot_harness.core.agent_loop.human.human_click", click)
+    ai = FakeAI([Plan(
+        action="click_ref", ref_id="e1", intent="Click the button",
+        text_target="other",
+    )])
+    page = SimpleNamespace(
+        url=observation.url, viewport_size={"width": 800, "height": 600},
+    )
+
+    result = await run_agent_loop(
+        page=page, ai=ai, guardrails=guardrails, goal="Post a haiku",
+        required_reddit_composer=observation.url,
+    )
+
+    assert not result.completed
+    assert "refusing to change the explicitly configured Reddit destination" in result.reason
+    click.assert_not_awaited()
+    assert guardrails._session_actions == 0
+
+
+@pytest.mark.parametrize(("current", "expected"), [
+    ("https://www.reddit.com/user/gobblesprang/submit/", "composer"),
+    ("https://www.reddit.com/user/gobblesprang/comments/abc123/title/", "permalink"),
+    ("https://www.reddit.com/r/u_gobblesprang/comments/abc123/title/", "permalink"),
+    ("https://www.reddit.com/r/haiku/submit/", None),
+    ("https://example.com/user/gobblesprang/submit/", None),
+])
+def test_reddit_destination_url_classifier(current, expected):
+    from bot_harness.core.agent_loop import _reddit_destination_state
+
+    assert _reddit_destination_state(
+        current, "https://www.reddit.com/user/gobblesprang/submit/"
+    ) == expected
+
+
+@pytest.mark.asyncio
 async def test_done_result_carries_history(guardrails, monkeypatch):
     async def fake_perceive(page, ax_tree=False):
         return Observation(url="https://example.com/", title="Example", screenshot_b64="")

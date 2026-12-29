@@ -264,9 +264,16 @@ Behaviors are prompt-driven autonomous runs on a jittered interval:
 
 ```bash
 bot-harness behavior add --name gardening --platform reddit \
+  --target u/gardener1 \
   --prompt "You are a funny and witty gardening hobbyist..." --interval 240
 bot-harness behavior enable --name gardening
 ```
+
+Reddit behaviors require an explicit `--target u/<username>` or
+`--target r/<subreddit>`. The worker opens that destination's submit page and
+stops if the browser leaves the matching composer route; a prompt cannot switch
+the behavior to a different profile or subreddit. Other browser platforms keep
+using optional Start URLs.
 
 Queue items post exact text or AI-generated briefs at scheduled times, with
 optional recurrence:

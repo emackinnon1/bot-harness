@@ -90,3 +90,21 @@ async def migrate_jobs(db):
     except BaseException:
         await db.rollback()
         raise
+
+
+async def migrate_behavior_target(db):
+    await db.execute("BEGIN IMMEDIATE")
+    try:
+        cursor = await db.execute("SELECT 1 FROM schema_migrations WHERE version=3")
+        if await cursor.fetchone():
+            await db.commit()
+            return
+        cursor = await db.execute("PRAGMA table_info(behaviors)")
+        columns = {row[1] for row in await cursor.fetchall()}
+        if "target" not in columns:
+            await db.execute("ALTER TABLE behaviors ADD COLUMN target TEXT")
+        await db.execute("INSERT INTO schema_migrations VALUES (3, ?)", (time.time(),))
+        await db.commit()
+    except BaseException:
+        await db.rollback()
+        raise

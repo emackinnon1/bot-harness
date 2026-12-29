@@ -332,6 +332,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         account: str = Form(default="default"),
         prompt: str = Form(...),
         start_urls: str = Form(default=""),
+        target: str = Form(default=""),
         interval_minutes: float = Form(default=240.0),
         enabled: str = Form(default="false"),
         dry_run: str = Form(default="true"),
@@ -345,6 +346,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=422, detail="interval_minutes must be positive")
         if not prompt.strip():
             raise HTTPException(status_code=422, detail="prompt is required")
+        try:
+            normalized_target = Store.normalize_behavior_target(platform, target)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        if platform == "reddit" and start_urls.strip():
+            raise HTTPException(
+                status_code=422,
+                detail="Reddit behavior start URL is derived from its required destination",
+            )
         store = Store(settings.db_path)
         await store.init()
         existing = {b["name"] for b in await store.list_behaviors()}
@@ -354,6 +364,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 prompt=prompt.strip(), start_urls=start_urls.strip(),
                 interval_minutes=interval_minutes,
                 enabled=enabled.lower() == "true", dry_run=dry_run.lower() == "true",
+                target=normalized_target,
             )
             if not ok:
                 raise HTTPException(status_code=404, detail=f"no behavior named {name!r}")
@@ -363,6 +374,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             prompt=prompt.strip(), start_urls=start_urls.strip(),
             interval_minutes=interval_minutes,
             enabled=enabled.lower() == "true", dry_run=dry_run.lower() == "true",
+            target=normalized_target,
         )
         return {"name": name, "created": True}
 
@@ -689,6 +701,7 @@ def _render(d: dict) -> str:
 
     behaviors = "".join(
         f"<tr><td>{esc(b['name'])}</td><td>{esc(b['platform'])}</td>"
+        f"<td>{esc(b.get('target') or '')}</td>"
         f"<td>{esc(b['interval_minutes'])}m</td>"
         f"<td>{'on' if b['enabled'] else 'off'}</td>"
         f"<td>{'dry-run' if b['dry_run'] else 'live'}</td>"
@@ -701,7 +714,7 @@ def _render(d: dict) -> str:
         f" <button type='button' class='bh-delete-behavior' data-name='{esc(b['name'])}'>delete</button>"
         "</td></tr>"
         for b in d.get("behaviors", [])
-    ) or "<tr><td colspan='7'>No behaviors defined.</td></tr>"
+    ) or "<tr><td colspan='8'>No behaviors defined.</td></tr>"
 
     queue = "".join(
         f"<tr><td>{esc(q['id'])}</td><td>{esc(q['platform'])}</td><td>{esc(q['kind'])}</td>"
@@ -857,7 +870,7 @@ def _render(d: dict) -> str:
         "<h2>Account status</h2><div class='cards'>"
         f"{accounts}</div>",
         "<h2>Behaviors <button type='button' id='add-behavior-btn'>+ Add behavior</button></h2><table>"
-        "<tr><th>Name</th><th>Platform</th><th>Interval</th><th>Enabled</th>"
+        "<tr><th>Name</th><th>Platform</th><th>Destination</th><th>Interval</th><th>Enabled</th>"
         "<th>Mode</th><th>Next run</th><th></th></tr>"
         f"{behaviors}</table>",
         "<h2>Queue <button type='button' id='add-queue-btn'>+ Add queue item</button></h2><table>"
@@ -900,6 +913,8 @@ def _behavior_modal(d: dict) -> str:
         "<label>Name <input name='name' required></label>"
         "<label>Platform <select name='platform'>" + _platform_options() + "</select></label>"
         "<label>Account <input name='account' value='default'></label>"
+        "<label>Reddit destination (u/username or r/subreddit) "
+        "<input name='target' placeholder='u/gobblesprang'></label>"
         "<label>Prompt / persona <textarea name='prompt' rows='4' required></textarea></label>"
         "<label>Start URLs (comma-separated) <input name='start_urls'></label>"
         "<div class='row'><label>Interval "
@@ -915,11 +930,13 @@ def _behavior_modal(d: dict) -> str:
         "function openBehavior(name) {"
         "  const f = document.getElementById('behavior-form');"
         "  f.reset();"
+        "  const destinationInput = f.elements.namedItem('target');"
         "  if (name && BEHAVIORS[name]) {"
         "    const b = BEHAVIORS[name];"
         "    document.getElementById('behavior-title').textContent = 'Edit behavior';"
         "    f.name.value = b.name; f.name.disabled = true;"
         "    f.platform.value = b.platform; f.account.value = b.account || 'default';"
+        "    destinationInput.value = b.target || '';"
         "    f.prompt.value = b.prompt; f.start_urls.value = (b.start_urls || '').replace(/,/g, ', ');"
         "    f.interval_minutes.value = b.interval_minutes;"
         "    f.enabled.checked = !!b.enabled; f.dry_run.checked = !!b.dry_run;"
@@ -927,6 +944,14 @@ def _behavior_modal(d: dict) -> str:
         "    document.getElementById('behavior-title').textContent = 'Add behavior';"
         "    f.name.disabled = false; f.dry_run.checked = true;"
         "  }"
+        "  const updateDestinationFields = () => {"
+        "    const reddit = f.platform.value === 'reddit';"
+        "    destinationInput.parentElement.hidden = !reddit; destinationInput.required = reddit;"
+        "    f.start_urls.parentElement.hidden = reddit; f.start_urls.disabled = reddit;"
+        "    if (reddit) f.start_urls.value = ''; else destinationInput.value = '';"
+        "  };"
+        "  f.platform.onchange = updateDestinationFields;"
+        "  updateDestinationFields();"
         "  openModal('behavior-modal');"
         "}"
         "document.querySelectorAll('.bh-edit-behavior').forEach(b =>"
@@ -943,6 +968,7 @@ def _behavior_modal(d: dict) -> str:
         "  e.preventDefault(); const f = e.target; const err = document.getElementById('behavior-error');"
         "  const body = new URLSearchParams({"
         "    name: f.name.value, platform: f.platform.value, account: f.account.value,"
+        "    target: f.elements.namedItem('target').value,"
         "    prompt: f.prompt.value, start_urls: f.start_urls.value,"
         "    interval_minutes: f.interval_minutes.value,"
         "    enabled: String(f.enabled.checked), dry_run: String(f.dry_run.checked) });"

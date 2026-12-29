@@ -14,6 +14,7 @@ from binascii import Error as Base64Error
 from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from urllib.parse import urlsplit
 
 from patchright.async_api import Page
 
@@ -95,6 +96,44 @@ def _action_target_error(plan: Plan, observation: Observation) -> str | None:
     return None
 
 
+def _reddit_destination_state(current_url: str, composer_url: str) -> str | None:
+    expected = urlsplit(composer_url)
+    current = urlsplit(current_url)
+    if current.scheme != "https" or current.hostname not in {
+        "reddit.com", "www.reddit.com", "old.reddit.com", "new.reddit.com",
+    }:
+        return None
+    expected_parts = expected.path.strip("/").lower().split("/")
+    current_parts = current.path.strip("/").lower().split("/")
+    if len(expected_parts) != 3 or expected_parts[2] != "submit":
+        return None
+    if current_parts == expected_parts:
+        return "composer"
+    expected_route, expected_name = expected_parts[:2]
+    permalink_roots = {(expected_route, expected_name)}
+    if expected_route == "user":
+        permalink_roots.add(("r", f"u_{expected_name}"))
+    if (
+        len(current_parts) >= 5
+        and tuple(current_parts[:2]) in permalink_roots
+        and current_parts[2] == "comments"
+    ):
+        return "permalink"
+    return None
+
+
+def _reddit_destination_change_error(
+    plan: Plan, observation: Observation,
+) -> str | None:
+    if plan.action != "click_ref":
+        return None
+    element = observation.element_by_ref(plan.ref_id) if plan.ref_id else None
+    description = " ".join((plan.intent or "", element.name if element else "")).lower()
+    if any(term in description for term in ("community", "subreddit", "destination")):
+        return "refusing to change the explicitly configured Reddit destination"
+    return None
+
+
 async def _execute(
     page: Page, plan: Plan, observation: Observation, ai: AIClient,
     *, grounding_capture: Path | None, normalized_grounding: bool,
@@ -158,6 +197,7 @@ async def run_agent_loop(
     goal: str,
     exact_text: str | None = None,
     exact_title: str | None = None,
+    required_reddit_composer: str | None = None,
     max_steps: int = 15,
 ) -> LoopResult:
     history: list[StepRecord] = []
@@ -172,6 +212,17 @@ async def run_agent_loop(
             if last is not None:
                 reason += f" (last: {describe_step(last)})"
             return LoopResult(step - 1, False, reason, last_step=last, history=history)
+        destination_state = None
+        if required_reddit_composer is not None:
+            destination_state = _reddit_destination_state(page.url, required_reddit_composer)
+            if destination_state is None:
+                reason = (
+                    f"required Reddit destination changed: expected composer "
+                    f"{required_reddit_composer}, current page {page.url}"
+                )
+                log.warning("%s", reason)
+                return LoopResult(step - 1, False, reason,
+                                  last_step=history[-1] if history else None, history=history)
         observation = await perceive(page, ax_tree=guardrails.settings.ax_tree_enabled)
         try:
             if observation.elements:
@@ -193,6 +244,14 @@ async def run_agent_loop(
             step=step, url=observation.url, title=observation.title,
             action=plan.action, ref_id=plan.ref_id, reasoning=plan.reasoning, intent=plan.intent,
         )
+        if required_reddit_composer is not None:
+            target_change_error = _reddit_destination_change_error(plan, observation)
+            if target_change_error:
+                reason = f"blocked: {target_change_error}"
+                return LoopResult(
+                    step - 1, False, f"{reason} (last: {describe_step(record)})",
+                    last_step=record, history=[*history, record],
+                )
         if (
             history
             and plan.action == "click_ref"
@@ -214,10 +273,23 @@ async def run_agent_loop(
         )
 
         if plan.action == "done":
+            if required_reddit_composer is not None and destination_state != "permalink":
+                reason = (
+                    "blocked: behavior reported done before a post permalink for the "
+                    f"required destination was visible ({page.url})"
+                )
+                return LoopResult(step - 1, False, f"{reason} (last: {describe_step(record)})",
+                                  last_step=record, history=history)
             # Audit terminal decisions too, so every run leaves a trace.
             decision = guardrails.check(action="done", target=observation.url)
             guardrails.audit(decision, "done", ref_id=plan.ref_id, reasoning=plan.reasoning)
             return LoopResult(step, True, "planner reported done",
+                              last_step=record, history=history)
+
+        if required_reddit_composer is not None and destination_state == "permalink":
+            reason = ("blocked: refusing further browser actions after reaching the "
+                      f"destination post permalink {page.url}")
+            return LoopResult(step - 1, False, f"{reason} (last: {describe_step(record)})",
                               last_step=record, history=history)
 
         decision = guardrails.check(

@@ -60,6 +60,7 @@ async def test_worker_blocks_disabled_account_and_reports_uncertain_failure(tmp_
     await worker.store.set_account_status("reddit", "a", "active")
     await worker.store.upsert_behavior(
         name="one", platform="reddit", account="a", prompt="test", enabled=True,
+        target="u/a",
     )
 
     async def fail(behavior):
@@ -87,9 +88,11 @@ async def test_behavior_runtime_error_preserves_agent_loop_reason(tmp_path, monk
     worker = Worker(Settings(data_dir=tmp_path))
     await worker.store.init()
     driver = SimpleNamespace(
-        launch=AsyncMock(return_value=SimpleNamespace(url="about:blank")),
+        launch=AsyncMock(return_value=SimpleNamespace(url="https://www.reddit.com/r/haiku/")),
         close=AsyncMock(),
     )
+    navigate = AsyncMock()
+    monkeypatch.setattr("bot_harness.actions.human.human_navigate", navigate)
     monkeypatch.setattr("bot_harness.daemon.BrowserDriver", lambda *_: driver)
     monkeypatch.setattr("bot_harness.daemon.load_platform_policy", lambda *_: PlatformPolicy(
         enabled=True, dry_run=False,
@@ -108,9 +111,42 @@ async def test_behavior_runtime_error_preserves_agent_loop_reason(tmp_path, monk
             await worker.executor._run_behavior({
                 "name": "first-post", "platform": "reddit", "account": "local",
                 "dry_run": False, "start_urls": "", "prompt": "Post an update",
-                "interval_minutes": 240,
+                "interval_minutes": 240, "target": "u/local",
             })
         driver.close.assert_awaited_once()
+        navigate.assert_awaited_once_with(
+            driver.launch.return_value, "https://www.reddit.com/user/local/submit/"
+        )
+        assert loop.call_args.kwargs["required_reddit_composer"] == (
+            "https://www.reddit.com/user/local/submit/"
+        )
+        assert "Required Reddit destination: u/local" in loop.call_args.kwargs["goal"]
+    finally:
+        await worker.executor.ai.close()
+
+
+@pytest.mark.asyncio
+async def test_reddit_behavior_requires_target_before_browser_launch(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from bot_harness.config import Settings
+    from bot_harness.worker import Worker
+
+    worker = Worker(Settings(data_dir=tmp_path))
+    await worker.store.init()
+    launch = AsyncMock()
+    driver = SimpleNamespace(launch=launch, close=AsyncMock())
+    monkeypatch.setattr("bot_harness.daemon.BrowserDriver", lambda *_: driver)
+
+    try:
+        with pytest.raises(ValueError, match="requires target u/<username>"):
+            await worker.executor._run_behavior({
+                "name": "legacy", "platform": "reddit", "account": "local",
+                "dry_run": False, "start_urls": "https://www.reddit.com/r/haiku/",
+                "prompt": "Post an update", "interval_minutes": 240, "target": None,
+            })
+        launch.assert_not_awaited()
     finally:
         await worker.executor.ai.close()
 
@@ -275,7 +311,7 @@ async def test_active_job_cancellation_records_uncertainty(tmp_path, monkeypatch
     await worker.store.init()
     await worker.store.upsert_account(platform="reddit", account="a", username="a")
     await worker.store.upsert_behavior(name="one", platform="reddit", account="a",
-                                       prompt="test", enabled=True)
+                                       prompt="test", enabled=True, target="u/a")
     account = await worker.store.get_account("reddit", "a")
     job_id = await worker.jobs.submit(account["id"], "behavior", {"name": "one"})
     started = asyncio.Event()

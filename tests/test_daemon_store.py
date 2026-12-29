@@ -20,7 +20,7 @@ async def test_offline_migration_backup_and_preservation(tmp_path):
         db.execute("INSERT INTO accounts(platform,account,username,password_encrypted,created_at) "
                    "VALUES ('reddit','one','user','ciphertext','old')")
     result = await migrate_database(path, tmp_path / "backups")
-    assert result["versions"] == [1, 2]
+    assert result["versions"] == [1, 2, 3]
     assert result["preserved"] and result["counts"]["accounts"] == 1
     with sqlite3.connect(result["backup"]) as db:
         assert db.execute("SELECT password_encrypted FROM accounts").fetchone()[0] == "ciphertext"
@@ -79,7 +79,7 @@ async def test_account_id_backfill_preserves_legacy_records(tmp_path):
         cursor = await db.execute("PRAGMA foreign_key_check")
         assert await cursor.fetchall() == []
         cursor = await db.execute("SELECT count(*) FROM schema_migrations")
-        assert (await cursor.fetchone())[0] == 2
+        assert (await cursor.fetchone())[0] == 3
 
 
 @pytest.mark.asyncio
@@ -210,10 +210,11 @@ async def test_behaviors_upsert_and_due(store):
     await store.upsert_behavior(
         name="gardener", platform="reddit", account="default",
         prompt="You are a funny gardening hobbyist.", interval_minutes=60,
-        enabled=True, dry_run=True,
+        enabled=True, dry_run=True, target="u/gobblesprang",
     )
     behaviors = await store.list_behaviors()
     assert len(behaviors) == 1 and behaviors[0]["name"] == "gardener"
+    assert behaviors[0]["target"] == "u/gobblesprang"
     # Unset next_run_at means due immediately.
     due = await store.due_behaviors()
     assert len(due) == 1

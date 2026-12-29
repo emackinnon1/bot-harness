@@ -30,10 +30,16 @@ AUTH = {"Authorization": "Bearer secret-token"}
 def test_behavior_save_create_and_update(client, settings):
     resp = client.post("/api/behavior/save", data={
         "name": "gardener", "platform": "reddit",
+        "target": "u/gobblesprang",
         "prompt": "You are a funny gardening hobbyist.",
         "interval_minutes": 240, "enabled": "false", "dry_run": "true",
     }, headers=AUTH)
     assert resp.status_code == 200 and resp.json()["created"] is True
+    behavior = next(
+        b for b in client.get("/api/status", headers=AUTH).json()["behaviors"]
+        if b["name"] == "gardener"
+    )
+    assert behavior["target"] == "u/gobblesprang"
 
     # Update: name immutable, everything else changes.
     resp = client.post("/api/behavior/save", data={
@@ -47,6 +53,7 @@ def test_behavior_save_create_and_update(client, settings):
     assert len(behaviors) == 1
     b = behaviors[0]
     assert b["platform"] == "bluesky" and b["account"] == "alt"
+    assert b["target"] is None
     assert b["interval_minutes"] == 60.0 and b["enabled"] is True and b["dry_run"] is False
 
 
@@ -57,11 +64,19 @@ def test_behavior_save_validation(client):
     assert client.post("/api/behavior/save", data={
         "name": "x", "platform": "reddit", "prompt": "hi", "interval_minutes": 0,
     }, headers=AUTH).status_code == 422
+    assert client.post("/api/behavior/save", data={
+        "name": "missing-target", "platform": "reddit", "prompt": "Post a haiku",
+    }, headers=AUTH).status_code == 422
+    for target in ("r/all", "r/popular", "https://reddit.com/r/haiku", "u/"):
+        assert client.post("/api/behavior/save", data={
+            "name": "bad-target", "platform": "reddit", "target": target,
+            "prompt": "Post a haiku",
+        }, headers=AUTH).status_code == 422
 
 
 def test_behavior_delete(client):
     client.post("/api/behavior/save", data={
-        "name": "temp", "platform": "reddit", "prompt": "hi",
+        "name": "temp", "platform": "reddit", "target": "u/gobblesprang", "prompt": "hi",
     }, headers=AUTH)
     assert client.post("/api/behavior/delete", data={"name": "temp"}, headers=AUTH).json() == {
         "name": "temp", "deleted": True
@@ -241,6 +256,7 @@ async def test_store_update_and_delete_behavior(tmp_path):
     await store.init()
     await store.upsert_behavior(
         name="b1", platform="reddit", account="default", prompt="old", interval_minutes=240,
+        target="u/gobblesprang",
     )
     assert await store.update_behavior(
         name="b1", platform="bluesky", account="default", prompt="new", interval_minutes=60,

@@ -147,6 +147,17 @@ def cmd_kill(_args: argparse.Namespace) -> int:
 
 def cmd_behavior(args: argparse.Namespace) -> int:
     settings = _settings()
+    target = None
+    if args.behavior_cmd == "add":
+        try:
+            target = Store.normalize_behavior_target(args.platform, args.target)
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        if args.platform == "reddit" and args.start_urls:
+            print("error: Reddit behavior uses --target; do not set --start-urls",
+                  file=sys.stderr)
+            return 2
 
     async def _run() -> int:
         store = Store(settings.db_path)
@@ -156,11 +167,11 @@ def cmd_behavior(args: argparse.Namespace) -> int:
                 name=args.name, platform=args.platform, account=args.account,
                 prompt=args.prompt, start_urls=",".join(args.start_urls or []),
                 interval_minutes=args.interval, enabled=args.enabled,
-                dry_run=not args.live,
+                dry_run=not args.live, target=target,
             )
             print(json.dumps({
                 "added": args.name, "enabled": args.enabled,
-                "dry_run": not args.live,
+                "dry_run": not args.live, "target": target,
             }))
         elif args.behavior_cmd == "list":
             print(json.dumps(await store.list_behaviors(), indent=2))
@@ -425,6 +436,9 @@ def main() -> None:
     badd.add_argument("--platform", default="reddit")
     badd.add_argument("--account", default="default")
     badd.add_argument("--prompt", required=True)
+    badd.add_argument(
+        "--target", help="required for Reddit behaviors: u/<username> or r/<subreddit>"
+    )
     badd.add_argument("--start-urls", nargs="*", default=[])
     badd.add_argument("--interval", type=float, default=240.0)
     badd.add_argument("--enabled", action="store_true")

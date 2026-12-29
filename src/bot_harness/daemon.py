@@ -269,19 +269,38 @@ class Daemon:
                     return False
             else:
                 # Browser platforms: run the agent loop with the behavior prompt.
+                required_composer = None
+                goal = behavior["prompt"]
+                if platform == "reddit":
+                    target = Store.normalize_behavior_target(platform, behavior.get("target"))
+                    route, name = target.split("/", 1)
+                    destination = "user" if route == "u" else "r"
+                    required_composer = (
+                        f"https://www.reddit.com/{destination}/{name}/submit/"
+                    )
+                    goal = (
+                        f"{goal}\nRequired Reddit destination: {target}. Do not change it."
+                    )
                 driver = BrowserDriver(self.settings)
                 try:
                     page = await driver.launch(platform, account)
-                    start_urls = [u for u in behavior["start_urls"].split(",") if u.strip()]
-                    if start_urls and page.url == "about:blank":
+                    if required_composer is None:
+                        start_urls = [
+                            u for u in behavior["start_urls"].split(",") if u.strip()
+                        ]
+                        if start_urls and page.url == "about:blank":
+                            from bot_harness.actions import human
+
+                            await human.human_navigate(page, start_urls[0].strip())
+                    if required_composer is not None:
                         from bot_harness.actions import human
 
-                        await human.human_navigate(page, start_urls[0].strip())
+                        await human.human_navigate(page, required_composer)
                     from bot_harness.core.agent_loop import run_agent_loop
 
                     result = await run_agent_loop(
                         page=page, ai=self.ai, guardrails=guardrails,
-                        goal=behavior["prompt"], max_steps=15,
+                        goal=goal, required_reddit_composer=required_composer, max_steps=15,
                     )
                     if not result.completed:
                         raise RuntimeError(f"Behavior did not complete: {result.reason}")

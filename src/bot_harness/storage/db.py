@@ -9,11 +9,16 @@ queue claiming is a single atomic statement to prevent double execution.
 from __future__ import annotations
 
 import json
+import re
 import time
 from typing import Any
 
 from bot_harness.storage.connection import connect
-from bot_harness.storage.migrations import migrate_account_ids, migrate_jobs
+from bot_harness.storage.migrations import (
+    migrate_account_ids,
+    migrate_behavior_target,
+    migrate_jobs,
+)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS actions (
@@ -48,6 +53,7 @@ CREATE TABLE IF NOT EXISTS behaviors (
     account TEXT NOT NULL DEFAULT 'default',
     prompt TEXT NOT NULL,
     start_urls TEXT NOT NULL DEFAULT '',
+    target TEXT,
     interval_minutes REAL NOT NULL DEFAULT 240,
     enabled INTEGER NOT NULL DEFAULT 0,
     dry_run INTEGER NOT NULL DEFAULT 1,
@@ -160,6 +166,7 @@ class Store:
             await db.commit()
             await migrate_account_ids(db)
             await migrate_jobs(db)
+            await migrate_behavior_target(db)
 
     async def _migrate_legacy_accounts(self, settings) -> None:
         """Seed the accounts registry from legacy .env fields, once."""
@@ -265,23 +272,39 @@ class Store:
 
     # ---- behaviors ----
 
+    @staticmethod
+    def normalize_behavior_target(platform: str, target: str | None) -> str | None:
+        target = target.strip() if target else None
+        if platform != "reddit":
+            if target:
+                raise ValueError("behavior destinations are supported only for Reddit")
+            return None
+        if not target or re.fullmatch(r"(?:u|r)/[A-Za-z0-9_-]+", target) is None:
+            raise ValueError("Reddit behavior requires target u/<username> or r/<subreddit>")
+        _, name = target.split("/", 1)
+        if target.startswith("r/") and name.lower() in {"all", "popular"}:
+            raise ValueError("Reddit behavior target cannot be r/all or r/popular")
+        return target
+
     async def upsert_behavior(
         self, *, name: str, platform: str, account: str, prompt: str,
         start_urls: str = "", interval_minutes: float = 240.0,
-        enabled: bool = False, dry_run: bool = True,
+        enabled: bool = False, dry_run: bool = True, target: str | None = None,
     ) -> None:
+        target = self.normalize_behavior_target(platform, target)
         async with self._connect() as db:
             await db.execute(
                 "INSERT INTO behaviors"
-                " (name, platform, account, prompt, start_urls, interval_minutes,"
+                " (name, platform, account, prompt, start_urls, target, interval_minutes,"
                 " enabled, dry_run, created_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
                 " ON CONFLICT(name) DO UPDATE SET platform = excluded.platform,"
                 " account = excluded.account, prompt = excluded.prompt,"
                 " start_urls = excluded.start_urls,"
+                " target = excluded.target,"
                 " interval_minutes = excluded.interval_minutes,"
                 " enabled = excluded.enabled, dry_run = excluded.dry_run",
-                (name, platform, account, prompt, start_urls, interval_minutes,
+                (name, platform, account, prompt, start_urls, target, interval_minutes,
                  int(enabled), int(dry_run), time.strftime("%Y-%m-%dT%H:%M:%S")),
             )
             await db.commit()
@@ -289,15 +312,16 @@ class Store:
     async def update_behavior(
         self, *, name: str, platform: str, account: str, prompt: str,
         start_urls: str = "", interval_minutes: float = 240.0,
-        enabled: bool = False, dry_run: bool = True,
+        enabled: bool = False, dry_run: bool = True, target: str | None = None,
     ) -> bool:
         """Update every field except the name (the immutable key)."""
+        target = self.normalize_behavior_target(platform, target)
         async with self._connect() as db:
             cur = await db.execute(
                 "UPDATE behaviors SET platform = ?, account = ?, prompt = ?,"
-                " start_urls = ?, interval_minutes = ?, enabled = ?, dry_run = ?"
+                " start_urls = ?, target = ?, interval_minutes = ?, enabled = ?, dry_run = ?"
                 " WHERE name = ?",
-                (platform, account, prompt, start_urls, interval_minutes,
+                (platform, account, prompt, start_urls, target, interval_minutes,
                  int(enabled), int(dry_run), name),
             )
             await db.commit()
@@ -320,17 +344,17 @@ class Store:
     async def list_behaviors(self) -> list[dict]:
         async with self._connect() as db:
             cur = await db.execute(
-                "SELECT name, platform, account, prompt, start_urls, interval_minutes,"
+                "SELECT name, platform, account, prompt, start_urls, target, interval_minutes,"
                 " enabled, dry_run, next_run_at, last_run_at FROM behaviors ORDER BY name"
             )
             rows = await cur.fetchall()
         return [
             {
                 "name": r[0], "platform": r[1], "account": r[2], "prompt": r[3],
-                "start_urls": r[4], "interval_minutes": float(r[5]),
-                "enabled": bool(r[6]), "dry_run": bool(r[7]),
-                "next_run_at": float(r[8]) if r[8] else None,
-                "last_run_at": float(r[9]) if r[9] else None,
+                "start_urls": r[4], "target": r[5], "interval_minutes": float(r[6]),
+                "enabled": bool(r[7]), "dry_run": bool(r[8]),
+                "next_run_at": float(r[9]) if r[9] else None,
+                "last_run_at": float(r[10]) if r[10] else None,
             }
             for r in rows
         ]
